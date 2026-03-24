@@ -1,0 +1,24 @@
+.idea/
+.joycode/
+.venv/
+.env
+.git.broken-worktree
+
+__pycache__/
+.pytest_cache/
+.pycache_check/
+# deep_research_debug.log
+.dockerignore
+.DS_Store
+.env.example
+FINANCIAL_QUANTITATIVE_ENFORCEMENT.md
+listForAgent_mcp.txt
+workflow_interface.txt
+core/AGENTS.md
+docs/autobots_upload_api_usage.md
+docs/autobots_upload_integration.md
+docs/autobots_upload_integration_v2.md
+
+logs/
+research_outputs/
+task_runs/

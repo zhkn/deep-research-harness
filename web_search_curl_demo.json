@@ -1,0 +1,74 @@
+#baidu curl
+curl --location 'http://gpt-proxy.jd.com/v1/web-search' \
+--header 'Content-Type: application/json' \
+--header 'x-ms-client-request-id: 1000001' \
+--header 'Authorization: 27f8d989-f1fe-4652-88a9-5ef38cc9c032' \
+--data '{
+    "model": "search_baidu",
+    "messages": [
+        {
+            "role": "user",
+            "content": "北京美食"
+        }
+    ],
+    "stream": false,
+    "page": 1,
+    "pageSize": 10,
+    "ext": {
+        "block_websites": [],
+        "search_recency_filter": "week",
+        "edition": "lite",
+        "search_filter": {
+            "match": {
+                "site": [
+                    "baike.baidu.com"
+                ]
+            },
+            "range": {
+                "page_time": {
+                    "gte": "now-1w/d",
+                    "lt": "now/d"
+                }
+            }
+        }
+    }
+}'
+
+
+# bocha curl
+curl --location 'http://gpt-local.jd.com/v1/web-search' \
+--header 'x-ms-client-request-id: uuid(保证唯一)' \
+--header 'Authorization: Bearer 27f8d989-f1fe-4652-88a9-5ef38cc9c032' \
+--header 'Content-Type: application/json' \
+--data '{  
+    "model": "search_bocha",
+    "bizModel":"search_bocha",
+    "version": "v2",
+    "ext":{"freshness":"oneMonth", "count":3},
+    "messages": [
+        {
+            "role": "user",
+            "content": "熊猫爱吃什么"
+        }
+    ]
+}'
+
+# glm curl
+curl --location 'http://gpt-local.jd.com/v1/web-search' \
+--header 'x-ms-client-request-id: uuid' \
+--header 'Authorization: Bearer 27f8d989-f1fe-4652-88a9-5ef38cc9c032' \
+--header 'Content-Type: application/json' \
+--data '{  
+    "model": "search_bocha",
+    "bizModel":"search_std",
+    "version": "v2",
+    "ext":{
+        "count":3
+    },
+    "messages": [
+        {
+            "role": "user",
+            "content": "熊猫爱吃什么"
+        }
+    ]
+}'

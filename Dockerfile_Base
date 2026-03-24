@@ -1,0 +1,17 @@
+# 使用ENV关键字，设置环境变量
+ENV LANG=en_US.UTF-8
+
+# 安装 Rust 工具链（用于编译 tiktoken）
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && \
+    export PATH="/root/.cargo/bin:${PATH}" && \
+    echo 'export PATH="/root/.cargo/bin:${PATH}"' >> /root/.bashrc
+
+# 设置 PATH 环境变量
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+# 安装依赖包
+ARG build_dir="/opt/build"
+RUN mkdir -p ${build_dir}
+RUN chown -R admin:admin ${build_dir}
+ADD requirements.txt ${build_dir}/
+RUN cd ${build_dir} && pip install --no-cache-dir -r requirements.txt

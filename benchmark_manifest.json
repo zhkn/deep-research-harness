@@ -1,0 +1,81 @@
+{
+  "suite_name": "deep_research_regression_suite",
+  "version": "2026-03-17",
+  "tasks": [
+    {
+      "task_id": "0316-1",
+      "task_class": "B",
+      "topic_group": "solid_state_battery_20260316",
+      "topic": "固态电池量产路线图 - 近似合格基线样本",
+      "log_path": "logs/0316-1.log",
+      "report_path": "research_outputs/0316-1.txt",
+      "expected_delivery_mode": "standard_report",
+      "expected_hard_fail": false,
+      "expected_reasons": []
+    },
+    {
+      "task_id": "0316-2",
+      "task_class": "B",
+      "topic_group": "solid_state_battery_20260316",
+      "topic": "固态电池成熟度与供应链风险 - 近似合格基线样本",
+      "log_path": "logs/0316-2.log",
+      "report_path": "research_outputs/0316-2.txt",
+      "expected_delivery_mode": "standard_report",
+      "expected_hard_fail": false,
+      "expected_reasons": []
+    },
+    {
+      "task_id": "0316-5",
+      "task_class": "C",
+      "topic_group": "solid_state_battery_20260316_gap_mode",
+      "topic": "固态电池信息缺口任务 - 降级失败反例",
+      "log_path": "logs/0316-5.log",
+      "report_path": "research_outputs/0316-5.txt",
+      "expected_hard_fail": true,
+      "expected_reasons": [
+        "zero_coverage_without_gap_mode",
+        "insufficient_references"
+      ]
+    },
+    {
+      "task_id": "0317-1",
+      "task_class": "D",
+      "topic_group": "solid_state_battery_20260317",
+      "topic": "固态电池商业化路线图 - 主题漂移与零来源长文反例",
+      "log_path": "logs/0317/1.log",
+      "report_path": "research_outputs/0317/1.txt",
+      "expected_hard_fail": true,
+      "expected_reasons": [
+        "research_topic_drift",
+        "unsupported_deterministic_claims"
+      ]
+    },
+    {
+      "task_id": "0317-2",
+      "task_class": "D",
+      "topic_group": "solid_state_battery_20260317",
+      "topic": "固态电池商业化路线图 - 稀薄引用与错误主题报告反例",
+      "log_path": "logs/0317/2.log",
+      "report_path": "research_outputs/0317/2.txt",
+      "expected_hard_fail": true,
+      "expected_reasons": [
+        "research_topic_drift",
+        "insufficient_references"
+      ]
+    },
+    {
+      "task_id": "0317-3",
+      "task_class": "D",
+      "topic_group": "solid_state_battery_20260317",
+      "topic": "固态电池商业化路线图 - ConductResearch schema 错误反例",
+      "log_path": "logs/0317/3.log",
+      "report_path": "research_outputs/调研一下固态电池。我需要知道这东西什么时候能成，谁最厉害，以及这里面有没有什么坑_20260317_140707.txt",
+      "expected_delivery_mode": "bounded_report",
+      "expected_hard_fail": true,
+      "expected_reasons": [
+        "conduct_research_schema_mismatch",
+        "research_topic_drift"
+      ]
+    }
+  ]
+}
