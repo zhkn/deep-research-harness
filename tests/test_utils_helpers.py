@@ -2,17 +2,15 @@
 
 import pytest
 
-from core.utils import (
+from core.search_clients import (
     _build_zero_hit_retry_queries,
     _select_tavily_api_keys_for_request,
-    coerce_optional_dict,
     get_tavily_api_keys,
-    normalize_mode_name,
-    safe_ratio,
     tavily_search_async,
     tavily_search,
     tokenize_query_for_relevance,
 )
+from core.shared_utils import coerce_optional_dict, normalize_mode_name, safe_ratio
 
 
 def test_safe_ratio_returns_zero_for_invalid_denominator() -> None:
@@ -86,8 +84,8 @@ async def test_tavily_search_keeps_low_confidence_fallback_hits(monkeypatch) -> 
             }
         ]
 
-    monkeypatch.setattr("core.utils.tavily_search_async", fake_search_async)
-    monkeypatch.setattr("core.utils.validate_url", _valid_url)
+    monkeypatch.setattr("core.search_clients.tavily_search_async", fake_search_async)
+    monkeypatch.setattr("core.search_clients.validate_url", _valid_url)
 
     result = await tavily_search.ainvoke(
         {
@@ -146,8 +144,8 @@ async def test_tavily_search_retries_once_with_relaxed_queries_on_zero_hits(monk
             }
         ]
 
-    monkeypatch.setattr("core.utils.tavily_search_async", fake_search_async)
-    monkeypatch.setattr("core.utils.validate_url", _valid_url)
+    monkeypatch.setattr("core.search_clients.tavily_search_async", fake_search_async)
+    monkeypatch.setattr("core.search_clients.validate_url", _valid_url)
 
     result = await tavily_search.ainvoke(
         {
@@ -192,9 +190,9 @@ async def test_tavily_search_falls_back_from_jdcloud_zero_hits_to_tavily_provide
 
     monkeypatch.setenv("SEARCH_API", "baidu")
     monkeypatch.setenv("TAVILY_API_KEY", "dummy")
-    monkeypatch.setattr("core.utils.jdcloud_search_async", fake_jdcloud_search_async)
-    monkeypatch.setattr("core.utils.tavily_search_async", fake_tavily_search_async)
-    monkeypatch.setattr("core.utils.validate_url", _valid_url)
+    monkeypatch.setattr("core.search_clients.jdcloud_search_async", fake_jdcloud_search_async)
+    monkeypatch.setattr("core.search_clients.tavily_search_async", fake_tavily_search_async)
+    monkeypatch.setattr("core.search_clients.validate_url", _valid_url)
 
     result = await tavily_search.ainvoke(
         {
@@ -224,7 +222,7 @@ async def test_tavily_search_async_rotates_and_fails_over_across_keys(monkeypatc
 
     monkeypatch.setenv("TAVILY_API_KEYS", "key-a,key-b,key-c")
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
-    monkeypatch.setattr("core.utils.AsyncTavilyClient", FakeClient)
+    monkeypatch.setattr("core.search_clients.AsyncTavilyClient", FakeClient)
 
     results = await tavily_search_async(
         ["Toyota solid-state battery"],

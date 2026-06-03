@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from scripts import quality_runner
 
 
@@ -29,7 +31,7 @@ def test_run_e2e_builds_expected_command(monkeypatch) -> None:
 
     assert exit_code == 0
     assert captured["command"] == [
-        "python3",
+        sys.executable,
         "scripts/e2e_runner.py",
         "--topic",
         "固态电池",

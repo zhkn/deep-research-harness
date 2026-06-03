@@ -15,7 +15,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from core.utils import count_tokens
+from core.token_utils import count_tokens
 
 logger = logging.getLogger("DeepResearch")
 

@@ -1,0 +1,132 @@
+"""Tests for researcher module boundaries."""
+
+from __future__ import annotations
+
+import inspect
+
+
+def test_researcher_trace_helpers_live_in_trace_module() -> None:
+    from modules import researcher_module, researcher_trace
+
+    source = inspect.getsource(researcher_module)
+
+    assert "def _emit_trace" not in source
+    assert researcher_module.emit_researcher_trace is researcher_trace.emit_researcher_trace
+    assert researcher_module.emit_tool_call_trace is researcher_trace.emit_tool_call_trace
+    assert (
+        researcher_module.classify_tool_trace_status
+        is researcher_trace.classify_tool_trace_status
+    )
+
+
+def test_researcher_tool_helpers_live_in_tools_module() -> None:
+    from modules import researcher_tools
+
+    assert researcher_tools.filter_tools_for_role.__module__ == "modules.researcher_tools"
+    assert researcher_tools.build_available_tools_block.__module__ == "modules.researcher_tools"
+    assert researcher_tools.execute_tool_safely.__module__ == "modules.researcher_tools"
+    assert researcher_tools._tool_display_name.__module__ == "modules.researcher_tools"
+
+
+def test_researcher_review_helpers_live_in_review_module() -> None:
+    from modules import researcher_module, researcher_review
+
+    assert researcher_review.ResearchReviewDecision.__module__ == "modules.researcher_review"
+    assert researcher_review.sanitize_review_content.__module__ == "modules.researcher_review"
+    assert (
+        researcher_review.extract_independent_sources_from_messages.__module__
+        == "modules.researcher_review"
+    )
+    assert researcher_review.handle_review_failure.__module__ == "modules.researcher_review"
+    assert researcher_review.estimate_research_value_score.__module__ == "modules.researcher_review"
+    assert researcher_review.build_professional_quality_block.__module__ == "modules.researcher_review"
+    assert researcher_module.handle_review_failure is researcher_review.handle_review_failure
+
+
+def test_researcher_compression_lives_in_compression_module() -> None:
+    from modules import researcher_compression, researcher_module
+
+    assert researcher_compression.compress_research.__module__ == "modules.researcher_compression"
+    assert researcher_module.compress_research is researcher_compression.compress_research
+    assert (
+        researcher_module.compute_local_evidence_chunk_limit
+        is researcher_compression.compute_local_evidence_chunk_limit
+    )
+    assert (
+        researcher_module.select_representative_chunk_indexes
+        is researcher_compression.select_representative_chunk_indexes
+    )
+
+
+def test_researcher_planning_helpers_live_in_planning_module() -> None:
+    from modules import researcher_module, researcher_planning
+
+    assert (
+        researcher_planning.derive_topic_subquestions.__module__
+        == "modules.researcher_planning"
+    )
+    assert (
+        researcher_planning.build_subquestion_plan.__module__
+        == "modules.researcher_planning"
+    )
+    assert (
+        researcher_planning.build_query_variants_hint.__module__
+        == "modules.researcher_planning"
+    )
+    assert (
+        researcher_module.derive_topic_subquestions
+        is researcher_planning.derive_topic_subquestions
+    )
+    assert (
+        researcher_module.build_subquestion_plan
+        is researcher_planning.build_subquestion_plan
+    )
+    assert (
+        researcher_module.build_query_variants_hint
+        is researcher_planning.build_query_variants_hint
+    )
+
+
+def test_researcher_loop_helpers_live_in_loop_module() -> None:
+    from modules import researcher_loop, researcher_module
+
+    assert (
+        researcher_loop.truncate_tool_observation.__module__
+        == "modules.researcher_loop"
+    )
+    assert (
+        researcher_loop.extend_researcher_raw_notes.__module__
+        == "modules.researcher_loop"
+    )
+    assert (
+        researcher_loop.should_retry_missing_tool_calls.__module__
+        == "modules.researcher_loop"
+    )
+    assert (
+        researcher_loop.compute_context_input_budget.__module__
+        == "modules.researcher_loop"
+    )
+    assert (
+        researcher_loop.emit_search_observation_assessment.__module__
+        == "modules.researcher_loop"
+    )
+    assert (
+        researcher_module.truncate_tool_observation
+        is researcher_loop.truncate_tool_observation
+    )
+    assert (
+        researcher_module.extend_researcher_raw_notes
+        is researcher_loop.extend_researcher_raw_notes
+    )
+    assert (
+        researcher_module.should_retry_missing_tool_calls
+        is researcher_loop.should_retry_missing_tool_calls
+    )
+    assert (
+        researcher_module.compute_context_input_budget
+        is researcher_loop.compute_context_input_budget
+    )
+    assert (
+        researcher_module.emit_search_observation_assessment
+        is researcher_loop.emit_search_observation_assessment
+    )

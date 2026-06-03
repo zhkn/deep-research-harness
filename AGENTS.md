@@ -1,22 +1,3 @@
-<!-- OPENSPEC:START -->
-# OpenSpec Instructions
-
-These instructions are for AI assistants working in this project.
-
-Always open `@/openspec/AGENTS.md` when the request:
-- Mentions planning or proposals (words like proposal, spec, change, plan)
-- Introduces new capabilities, breaking changes, architecture shifts, or big performance/security work
-- Sounds ambiguous and you need the authoritative spec before coding
-
-Use `@/openspec/AGENTS.md` to learn:
-- How to create and apply change proposals
-- Spec format and conventions
-- Project structure and guidelines
-
-Keep this managed block so 'openspec update' can refresh the instructions.
-
-<!-- OPENSPEC:END -->
-
 # Deep Research Agent 工程指南
 
 **更新时间**: 2026-02-03
@@ -36,27 +17,16 @@ Keep this managed block so 'openspec update' can refresh the instructions.
 - `webhook_url` (string, required): 回调地址。
 - `max_iterations` (int, optional): 最大迭代次数。
 - `concurrent_units` (int, optional): 并发研究员数量。
-- `scene` (string, optional): 场景（`financial` 表示财报分析）。
-- `credit_code` (string, optional): 统一社会信用代码（财报场景必填）。
-- `customer_name` (string, optional): 企业名称（财报场景必填）。
-- `erp` (string, optional): AutoBots 上传使用的 ERP 标识。
 
 **Response JSON**
 - `task_id`: 任务 ID。
 - `status`: `accepted`。
 - `message`: 排队提示。
 
-**校验**
-- `scene=financial` 时必须提供 `credit_code` 与 `customer_name`。
-
 ### Webhook 回调（预期）
 回调负载结构定义在 `WebhookPayload`：
 - `task_id`, `topic`, `report`, `status`, `completed_at`。
-> 说明：`webhook_url` 已注入配置，但当前回调发送逻辑需在工作流内显式实现。
-
-### AutoBots 报告上传（财报场景）
-- 位置：`main_fastapi.run_research_task`。
-- 条件：`scene=financial` 且 `customer_name/credit_code` 存在。
+> 说明：`webhook_url` 已注入配置，后台任务完成后会发送回调。
 
 ## 2. 核心流程（LangGraph）
 ```
@@ -64,30 +34,46 @@ clarify_with_user (可选澄清)
   ↓
 write_research_brief (生成研究简报)
   ↓
+build_research_plan (结构化研究计划)
+  ↓
 research_supervisor (监督器派发研究员)
   ↓
 evidence_synthesis (证据抽取/聚类/覆盖矩阵)
   ↓
+source_quality_scoring (来源质量评分)
+  ↓
+conflict_resolution (冲突消解)
+  ↓
+structured_findings_generation (结构化发现)
+  ↓
+delivery_decision (交付模式决策)
+  ↓
 final_report_generation (生成报告 + 保存到文件)
+  ↓
+claim_grounding_check (结论证据锚定校验)
 ```
-财报场景下监督器会确保至少 1 个 `quantitative` 角色。
 
 ## 3. 模块地图
 | 模块 | 位置 | 说明 |
 | --- | --- | --- |
 | API 入口 | `main_fastapi.py` | FastAPI、请求模型、后台任务 | 
 | 图构建 | `core/graph.py` | LangGraph 节点编排 | 
-| 主流程 | `deep_researcher.py` | 澄清、简报、报告生成节点 | 
+| 主流程 | `pipeline/` | 澄清、简报、结构化发现、交付决策、报告生成节点 | 
 | 监督器 | `modules/supervisor_module.py` | 任务拆分与并发执行 | 
 | 研究员 | `modules/researcher_module.py` | 工具调用与质量审查 | 
 | 证据综合 | `modules/evidence_module.py` | 事实抽取、覆盖矩阵、冲突检测 | 
+| 研究计划 | `modules/research_plan_module.py` | 固化意图、子问题、来源要求、停止条件 |
+| 来源评分 | `modules/source_quality_module.py` | authority/freshness/relevance/independence/bias risk |
+| 冲突消解 | `modules/conflict_resolution_module.py` | 结构化冲突、preferred source、不确定性 |
+| 锚定校验 | `modules/claim_grounding_module.py` | 报告 claim 与 evidence table 对齐 |
+| Harness | `harness/` | run 管理、trace、eval、审批、安全进化、预算 |
 | 配置 | `core/configuration.py` | 运行时配置与 UI 元数据 | 
 | 状态 | `core/state.py` | AgentState / ResearcherState | 
-| 工具 | `core/utils.py` | 搜索、财务工具、MCP | 
+| 工具 | `core/utils.py` | 搜索、MCP | 
 
 ## 4. 状态与配置速览
 - **状态**：`AgentState` 聚合 `notes/raw_notes/evidence_*`；`SupervisorState` 跟踪迭代；`ResearcherState` 记录角色、工具调用次数。
-- **配置类别**：模型选择、搜索 API、超时重试、证据综合参数、输出目录、财务缓存、MCP 配置。
+- **配置类别**：模型选择、搜索 API、超时重试、证据综合参数、输出目录、MCP 配置。
 
 ## 5. 开发规范与约束
 ### LangGraph 规范
@@ -99,9 +85,7 @@ final_report_generation (生成报告 + 保存到文件)
 - 导入顺序：stdlib → third-party → local。
 
 ### Anti-Patterns
-- ❌ **禁止**伪造内部财务来源 URL（使用 `[Internal Financial Data]`）。
-- ❌ **禁止**给定量角色使用 `tavily_search`。
-- ❌ **禁止**给定性角色使用 `financial_calculator_tool`。
+- ❌ **禁止**为内部来源伪造 URL（使用 `[Internal Data]`）。
 - ❌ **禁止**硬编码 API Key。
 - ❌ **禁止**吞异常不记录日志。
 
@@ -118,9 +102,9 @@ pip install -r requirements.txt
 - 报告输出：默认 `./research_outputs`（可由 `output_directory` 配置）。
 
 ## 8. 测试
-- `tests/test_financial_optimizations.py`
+- `tests/test_harness_stage1.py`
+- `tests/test_harness_stage2_stage3.py`
 - `tests/test_map_reduce_compression.py`
 
 ## 9. 已知注意事项
-- webhook 回调尚未在 API 层显式发送。
-- AutoBots 上传逻辑目前被短路，需要确认是否开启。
+- Harness 第一版默认使用历史 fixture 低成本生成 baseline；真实在线批量研究可在 run_manager 后续扩展。

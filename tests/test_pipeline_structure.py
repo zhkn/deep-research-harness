@@ -1,0 +1,361 @@
+"""Tests for pipeline module boundaries."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+
+def test_deep_researcher_compatibility_module_has_been_removed() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+
+    assert not (repo_root / "deep_researcher.py").exists()
+
+    scanned_dirs = ["api", "core", "harness", "modules", "pipeline", "report", "tests"]
+    python_files: list[Path] = []
+    for directory in scanned_dirs:
+        python_files.extend((repo_root / directory).rglob("*.py"))
+    python_files.extend(path for path in repo_root.glob("*.py") if path.name != "deep_researcher.py")
+
+    offenders: list[str] = []
+    for path in python_files:
+        if path == Path(__file__).resolve():
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                if any(alias.name == "deep_researcher" for alias in node.names):
+                    offenders.append(str(path.relative_to(repo_root)))
+            elif isinstance(node, ast.ImportFrom) and node.module == "deep_researcher":
+                offenders.append(str(path.relative_to(repo_root)))
+
+    assert offenders == []
+
+
+def test_brief_nodes_live_in_pipeline_brief_module() -> None:
+    from pipeline import brief
+
+    assert brief.clarify_with_user.__module__ == "pipeline.brief"
+    assert brief.write_research_brief.__module__ == "pipeline.brief"
+
+
+def test_delivery_node_lives_in_pipeline_delivery_module() -> None:
+    from pipeline import delivery
+
+    assert delivery.delivery_decision.__module__ == "pipeline.delivery"
+
+
+def test_findings_node_lives_in_pipeline_findings_module() -> None:
+    from pipeline import findings
+
+    assert findings.structured_findings_generation.__module__ == "pipeline.findings"
+
+
+def test_final_report_node_lives_in_pipeline_final_report_module() -> None:
+    from pipeline import final_report, final_report_planning
+
+    assert (
+        final_report_planning.build_report_blueprint.__module__
+        == "pipeline.final_report_planning"
+    )
+    assert final_report.build_report_blueprint is final_report_planning.build_report_blueprint
+    assert final_report.final_report_generation.__module__ == "pipeline.final_report"
+
+
+def test_final_report_budget_helpers_live_in_budget_module() -> None:
+    from pipeline import final_report, final_report_budget
+
+    assert final_report_budget.extract_token_limits.__module__ == "pipeline.final_report_budget"
+    assert final_report_budget.compute_safety_tokens.__module__ == "pipeline.final_report_budget"
+    assert final_report_budget.compute_prompt_budget.__module__ == "pipeline.final_report_budget"
+    assert final_report.extract_token_limits is final_report_budget.extract_token_limits
+    assert final_report.compute_safety_tokens is final_report_budget.compute_safety_tokens
+    assert final_report.compute_prompt_budget is final_report_budget.compute_prompt_budget
+
+
+def test_final_report_text_helpers_live_in_text_module() -> None:
+    from pipeline import final_report, final_report_text
+
+    assert final_report_text.split_sources_section.__module__ == "pipeline.final_report_text"
+    assert final_report_text.clean_section_supplement.__module__ == "pipeline.final_report_text"
+    assert (
+        final_report_text.strip_invalid_inline_reference_markers.__module__
+        == "pipeline.final_report_text"
+    )
+    assert final_report_text.insert_section_supplements.__module__ == "pipeline.final_report_text"
+    assert final_report.split_sources_section is final_report_text.split_sources_section
+    assert final_report.clean_section_supplement is final_report_text.clean_section_supplement
+    assert (
+        final_report.strip_invalid_inline_reference_markers
+        is final_report_text.strip_invalid_inline_reference_markers
+    )
+    assert final_report.insert_section_supplements is final_report_text.insert_section_supplements
+
+
+def test_final_report_source_helpers_live_in_sources_module() -> None:
+    from pipeline import final_report, final_report_sources
+
+    assert final_report_sources.build_citation_registry.__module__ == "pipeline.final_report_sources"
+    assert final_report_sources.clean_source_registry.__module__ == "pipeline.final_report_sources"
+    assert final_report_sources.rank_source_registry.__module__ == "pipeline.final_report_sources"
+    assert final_report_sources.finalize_report_citations.__module__ == "pipeline.final_report_sources"
+    assert final_report_sources.align_evidence_digest_citations.__module__ == "pipeline.final_report_sources"
+    assert final_report.build_citation_registry is final_report_sources.build_citation_registry
+    assert final_report.clean_source_registry is final_report_sources.clean_source_registry
+    assert final_report.rank_source_registry is final_report_sources.rank_source_registry
+    assert final_report.finalize_report_citations is final_report_sources.finalize_report_citations
+    assert (
+        final_report.align_evidence_digest_citations
+        is final_report_sources.align_evidence_digest_citations
+    )
+
+
+def test_final_report_persistence_helpers_live_in_persistence_module() -> None:
+    from pipeline import final_report, final_report_persistence
+
+    assert (
+        final_report_persistence.save_final_report_locally.__module__
+        == "pipeline.final_report_persistence"
+    )
+    assert (
+        final_report.save_final_report_locally
+        is final_report_persistence.save_final_report_locally
+    )
+
+
+def test_final_report_guardrail_helpers_live_in_guardrails_module() -> None:
+    from pipeline import final_report, final_report_guardrails
+
+    assert (
+        final_report_guardrails.build_structured_findings_guardrails.__module__
+        == "pipeline.final_report_guardrails"
+    )
+    assert (
+        final_report.build_structured_findings_guardrails
+        is final_report_guardrails.build_structured_findings_guardrails
+    )
+
+
+def test_final_report_grounding_helpers_live_in_grounding_module() -> None:
+    from pipeline import final_report, final_report_grounding
+
+    assert final_report_grounding.ensure_sources_in_report.__module__ == "pipeline.final_report_grounding"
+    assert final_report_grounding.compute_coverage.__module__ == "pipeline.final_report_grounding"
+    assert (
+        final_report_grounding.build_cluster_grounding_supplements.__module__
+        == "pipeline.final_report_grounding"
+    )
+    assert (
+        final_report_grounding.build_section_reference_supplements.__module__
+        == "pipeline.final_report_grounding"
+    )
+    assert final_report_grounding.measure_report_grounding.__module__ == "pipeline.final_report_grounding"
+    assert final_report_grounding.apply_report_grounding.__module__ == "pipeline.final_report_grounding"
+    assert final_report.ensure_sources_in_report is final_report_grounding.ensure_sources_in_report
+    assert final_report.compute_coverage is final_report_grounding.compute_coverage
+    assert (
+        final_report.build_cluster_grounding_supplements
+        is final_report_grounding.build_cluster_grounding_supplements
+    )
+    assert (
+        final_report.build_section_reference_supplements
+        is final_report_grounding.build_section_reference_supplements
+    )
+    assert final_report.measure_report_grounding is final_report_grounding.measure_report_grounding
+    assert final_report.apply_report_grounding is final_report_grounding.apply_report_grounding
+
+
+def test_final_report_verification_helpers_live_in_verification_module() -> None:
+    from pipeline import final_report, final_report_verification
+
+    assert (
+        final_report_verification.verify_report_output.__module__
+        == "pipeline.final_report_verification"
+    )
+    assert (
+        final_report_verification.verify_current_report_output.__module__
+        == "pipeline.final_report_verification"
+    )
+    assert (
+        final_report_verification.effective_minimum_body_chars.__module__
+        == "pipeline.final_report_verification"
+    )
+    assert final_report.verify_report_output is final_report_verification.verify_report_output
+    assert (
+        final_report.verify_current_report_output
+        is final_report_verification.verify_current_report_output
+    )
+    assert (
+        final_report.effective_minimum_body_chars
+        is final_report_verification.effective_minimum_body_chars
+    )
+
+
+def test_final_report_writer_helpers_live_in_writer_module() -> None:
+    from pipeline import final_report, final_report_writer
+
+    assert final_report_writer.call_report_writer.__module__ == "pipeline.final_report_writer"
+    assert final_report.call_report_writer is final_report_writer.call_report_writer
+
+
+def test_final_report_section_helpers_live_in_sections_module() -> None:
+    from pipeline import final_report, final_report_sections
+
+    assert final_report_sections.format_section_list.__module__ == "pipeline.final_report_sections"
+    assert final_report_sections.section_minimum_citations.__module__ == "pipeline.final_report_sections"
+    assert final_report_sections.clean_heading_text.__module__ == "pipeline.final_report_sections"
+    assert final_report_sections.build_section_fallback_body.__module__ == "pipeline.final_report_sections"
+    assert final_report.format_section_list is final_report_sections.format_section_list
+    assert final_report.section_minimum_citations is final_report_sections.section_minimum_citations
+    assert final_report.clean_heading_text is final_report_sections.clean_heading_text
+    assert final_report.build_section_fallback_body is final_report_sections.build_section_fallback_body
+
+
+def test_final_report_prompting_helpers_live_in_prompting_module() -> None:
+    from pipeline import final_report, final_report_prompting
+
+    assert (
+        final_report_prompting.build_final_report_prompt.__module__
+        == "pipeline.final_report_prompting"
+    )
+    assert (
+        final_report_prompting.build_section_expansion_context.__module__
+        == "pipeline.final_report_prompting"
+    )
+    assert (
+        final_report_prompting.truncate_findings_preserving_sources.__module__
+        == "pipeline.final_report_prompting"
+    )
+    assert (
+        final_report.build_final_report_prompt
+        is final_report_prompting.build_final_report_prompt
+    )
+    assert (
+        final_report.build_section_expansion_context
+        is final_report_prompting.build_section_expansion_context
+    )
+    assert (
+        final_report.truncate_findings_preserving_sources
+        is final_report_prompting.truncate_findings_preserving_sources
+    )
+
+
+def test_final_report_section_packet_helpers_live_in_packet_module() -> None:
+    from pipeline import final_report, final_report_section_packets
+
+    assert (
+        final_report_section_packets.build_section_cluster_packets.__module__
+        == "pipeline.final_report_section_packets"
+    )
+    assert (
+        final_report_section_packets.prioritize_section_cluster_packets.__module__
+        == "pipeline.final_report_section_packets"
+    )
+    assert (
+        final_report_section_packets.resolve_section_cluster_packets.__module__
+        == "pipeline.final_report_section_packets"
+    )
+    assert (
+        final_report.build_section_cluster_packets
+        is final_report_section_packets.build_section_cluster_packets
+    )
+    assert (
+        final_report.prioritize_section_cluster_packets
+        is final_report_section_packets.prioritize_section_cluster_packets
+    )
+    assert (
+        final_report.resolve_section_cluster_packets
+        is final_report_section_packets.resolve_section_cluster_packets
+    )
+
+
+def test_final_report_evidence_pack_helpers_live_in_evidence_pack_module() -> None:
+    from pipeline import final_report, final_report_evidence_pack
+
+    assert (
+        final_report_evidence_pack.build_local_evidence_pack.__module__
+        == "pipeline.final_report_evidence_pack"
+    )
+    assert (
+        final_report_evidence_pack.build_local_evidence_pack_for_section.__module__
+        == "pipeline.final_report_evidence_pack"
+    )
+    assert (
+        final_report.build_local_evidence_pack
+        is final_report_evidence_pack.build_local_evidence_pack
+    )
+    assert (
+        final_report.build_local_evidence_pack_for_section
+        is final_report_evidence_pack.build_local_evidence_pack_for_section
+    )
+
+
+def test_final_report_section_enrichment_helpers_live_in_enrichment_module() -> None:
+    from pipeline import final_report, final_report_section_enrichment
+
+    assert (
+        final_report_section_enrichment.enrich_section_body_with_local_citations.__module__
+        == "pipeline.final_report_section_enrichment"
+    )
+    assert (
+        final_report.enrich_section_body_with_local_citations
+        is final_report_section_enrichment.enrich_section_body_with_local_citations
+    )
+
+
+def test_final_report_fallback_helpers_live_in_fallback_module() -> None:
+    from pipeline import final_report, final_report_fallback
+
+    assert (
+        final_report_fallback.build_heuristic_terminal_section.__module__
+        == "pipeline.final_report_fallback"
+    )
+    assert (
+        final_report_fallback.build_deterministic_report_from_contract.__module__
+        == "pipeline.final_report_fallback"
+    )
+    assert (
+        final_report_fallback.build_deterministic_report.__module__
+        == "pipeline.final_report_fallback"
+    )
+    assert (
+        final_report.build_heuristic_terminal_section
+        is final_report_fallback.build_heuristic_terminal_section
+    )
+    assert (
+        final_report.build_deterministic_report_from_contract
+        is final_report_fallback.build_deterministic_report_from_contract
+    )
+    assert (
+        final_report.build_deterministic_report
+        is final_report_fallback.build_deterministic_report
+    )
+
+
+def test_final_report_prompt_field_helpers_live_in_prompt_fields_module() -> None:
+    from pipeline import final_report, final_report_prompt_fields
+
+    assert (
+        final_report_prompt_fields.truncate_prompt_field.__module__
+        == "pipeline.final_report_prompt_fields"
+    )
+    assert (
+        final_report_prompt_fields.apply_prompt_field_caps.__module__
+        == "pipeline.final_report_prompt_fields"
+    )
+    assert (
+        final_report_prompt_fields.compact_prompt_fields_to_budget.__module__
+        == "pipeline.final_report_prompt_fields"
+    )
+    assert (
+        final_report.truncate_prompt_field
+        is final_report_prompt_fields.truncate_prompt_field
+    )
+    assert (
+        final_report.apply_prompt_field_caps
+        is final_report_prompt_fields.apply_prompt_field_caps
+    )
+    assert (
+        final_report.compact_prompt_fields_to_budget
+        is final_report_prompt_fields.compact_prompt_fields_to_budget
+    )

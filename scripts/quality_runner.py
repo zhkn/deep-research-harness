@@ -28,12 +28,12 @@ def run_command(command: list[str]) -> int:
 
 def run_tests(pytest_args: list[str]) -> int:
     targets = pytest_args or DEFAULT_TEST_TARGETS
-    return run_command(["python3", "-m", "pytest", "-q", *targets])
+    return run_command([sys.executable, "-m", "pytest", "-q", *targets])
 
 
 def run_suite(manifest: str, output_format: str, baseline: str, output: str) -> int:
     command = [
-        "python3",
+        sys.executable,
         "benchmark_suite.py",
         "--manifest",
         manifest,
@@ -58,7 +58,7 @@ def run_single(
     output: str,
 ) -> int:
     command = [
-        "python3",
+        sys.executable,
         "benchmark_evaluator.py",
         "--log",
         log_path,
@@ -93,7 +93,7 @@ def run_e2e(
     output: str,
 ) -> int:
     command = [
-        "python3",
+        sys.executable,
         "scripts/e2e_runner.py",
         "--topic",
         topic,

@@ -962,10 +962,12 @@ class Configuration(BaseModel):
         """Create a Configuration instance from a RunnableConfig."""
         configurable = config.get("configurable", {}) if config else {}
         field_names = list(cls.model_fields.keys())
-        values: dict[str, Any] = {
-            field_name: os.environ.get(field_name.upper(), configurable.get(field_name))
-            for field_name in field_names
-        }
+        values: dict[str, Any] = {}
+        for field_name in field_names:
+            if field_name in configurable and configurable.get(field_name) is not None:
+                values[field_name] = configurable.get(field_name)
+            else:
+                values[field_name] = os.environ.get(field_name.upper())
         return cls(**{k: v for k, v in values.items() if v is not None})
 
     @field_validator("structured_findings_mode")

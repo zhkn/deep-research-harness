@@ -4,7 +4,7 @@ import pytest
 from langchain_core.messages import HumanMessage, ToolMessage
 from langgraph.graph import END
 
-from core.utils import parse_tool_calls_from_content
+from core.tool_protocol import parse_tool_calls_from_content
 from core.configuration import Configuration
 from modules.supervisor_module import (
     build_supervisor_base_messages,
@@ -94,6 +94,48 @@ def test_normalize_conduct_research_args_rejects_out_of_brief_topic() -> None:
     assert normalized is None
     assert error is not None
     assert "明显失配" in error
+
+
+def test_normalize_conduct_research_args_rejects_unsupported_scope_expansion() -> None:
+    brief = (
+        "研究对象：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。\n"
+        "用户原始请求：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。"
+    )
+
+    normalized, error = normalize_conduct_research_args(
+        {
+            "research_topic": "伦敦现货黄金（XAU/USD）2016-2026宏观因子解释力：美元实际利率、DXY、5Y5Y通胀预期、GPR、央行购金、ETF持仓",
+            "sub_question": "近10年月度数据回归模型量化前5-7因子系数，并获取世界黄金协会或FRED可直链原文引用句",
+        },
+        research_brief=brief,
+        default_researcher_id="2",
+    )
+
+    assert normalized is None
+    assert error is not None
+    assert "新增了用户未要求的研究范围" in error
+
+
+def test_normalize_conduct_research_args_accepts_equivalent_short_answer_subtask() -> None:
+    brief = (
+        "研究对象：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。\n"
+        "用户原始请求：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。"
+    )
+
+    normalized, error = normalize_conduct_research_args(
+        {
+            "research_topic": "黄金价格的宏观影响因素",
+            "sub_question": "基于 IMF、世界黄金协会或其他公开来源，用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源",
+            "brief_anchor_excerpt": "用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源",
+            "must_include_terms": ["黄金价格", "宏观因素", "公开来源", "两句话"],
+        },
+        research_brief=brief,
+        default_researcher_id="1",
+    )
+
+    assert error is None
+    assert normalized is not None
+    assert "黄金价格的宏观影响因素" in normalized["research_topic"]
 
 
 def test_normalize_conduct_research_args_accepts_active_health_subtopics() -> None:

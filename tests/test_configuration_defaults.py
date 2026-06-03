@@ -47,6 +47,16 @@ def test_configuration_from_runnable_config_reads_new_fields() -> None:
     assert config.final_report_allow_global_length_rewrite is True
 
 
+def test_configuration_runnable_config_overrides_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAX_REACT_TOOL_CALLS", "5")
+
+    config = Configuration.from_runnable_config(
+        {"configurable": {"max_react_tool_calls": 1}}
+    )
+
+    assert config.max_react_tool_calls == 1
+
+
 def test_configuration_rejects_invalid_structured_findings_mode() -> None:
     with pytest.raises(ValueError):
         Configuration(structured_findings_mode="invalid")

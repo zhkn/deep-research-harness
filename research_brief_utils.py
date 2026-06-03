@@ -110,6 +110,94 @@ def _load_json_relaxed(text: str) -> Any:
     return None
 
 
+def _contains_any(text: str, patterns: tuple[str, ...]) -> bool:
+    """Return true if text contains any regex pattern."""
+    return any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in patterns)
+
+
+def _looks_like_unsupported_scope_expansion(candidate: str, user_request: str) -> bool:
+    """Detect when a generated brief invents research scope not present in the request."""
+    request = str(user_request or "").strip().lower()
+    brief = str(candidate or "").strip().lower()
+    if not request or not brief:
+        return False
+
+    extra_scope_categories = 0
+    scope_patterns = (
+        (
+            r"20\d{2}\s*[-—~至到]\s*20\d{2}",
+            r"20\d{2}/\d{1,2}",
+            r"近\s*\d+\s*年",
+            r"月度",
+            r"季度",
+            r"日频",
+        ),
+        (
+            r"回归",
+            r"相关系数",
+            r"系数",
+            r"量化",
+            r"解释力",
+            r"显著因子",
+            r"因果方向",
+        ),
+        (
+            r"fred",
+            r"imf",
+            r"彭博",
+            r"世界黄金协会",
+            r"\bwgc\b",
+            r"gold demand trends",
+            r"\bdoi\b",
+        ),
+        (
+            r"xau/usd",
+            r"\btips\b",
+            r"\bdxy\b",
+            r"5y5y",
+            r"\bgpr\b",
+            r"央行购金",
+            r"\betf\b",
+        ),
+    )
+    public_source_requested = _contains_any(
+        request,
+        (
+            r"公开",
+            r"来源",
+            r"引用",
+            r"出处",
+            r"source",
+            r"citation",
+            r"reference",
+        ),
+    )
+    for idx, patterns in enumerate(scope_patterns):
+        if idx == 2 and public_source_requested:
+            continue
+        if _contains_any(brief, patterns) and not _contains_any(request, patterns):
+            extra_scope_categories += 1
+
+    concise_request = len(request) <= 140 or _contains_any(
+        request,
+        (
+            r"两句话",
+            r"一句话",
+            r"简要",
+            r"极简",
+            r"概括",
+            r"总结",
+        ),
+    )
+    threshold = 1 if concise_request else 2
+    return extra_scope_categories >= threshold
+
+
+def has_unsupported_scope_expansion(candidate: str, user_request: str) -> bool:
+    """Check whether candidate adds unrequested time, method, source, or asset scope."""
+    return _looks_like_unsupported_scope_expansion(candidate, user_request)
+
+
 def normalize_research_brief_text(raw_text: Any, fallback_user_request: str = "") -> str:
     """Normalize brief text from structured/fallback outputs into plain research brief prose."""
     text = str(raw_text or "").strip()
@@ -133,5 +221,7 @@ def normalize_research_brief_text(raw_text: Any, fallback_user_request: str = ""
 
     text = re.sub(r"\s+", " ", text).strip()
     if not text or text == "请基于用户请求生成研究简报。":
+        return build_heuristic_research_brief(fallback_user_request)
+    if has_unsupported_scope_expansion(text, fallback_user_request):
         return build_heuristic_research_brief(fallback_user_request)
     return text

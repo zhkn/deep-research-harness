@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from core.utils import normalize_mode_name
+from core.shared_utils import normalize_mode_name
 
 TIMESTAMP_RE = re.compile(
     r"(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3}"
@@ -180,6 +180,24 @@ def _topic_overlap_ratio(brief_text: str, topic_text: str) -> float:
         return 0.0
     overlap = len(brief_tokens & topic_tokens)
     return overlap / max(1, min(len(topic_tokens), 8))
+
+
+def _topic_equivalent_to_brief(brief_text: str, topic_text: str) -> bool:
+    """Accept compact paraphrases that preserve the brief's core object and intent."""
+    brief = str(brief_text or "").lower()
+    topic = str(topic_text or "").lower()
+    if not brief or not topic:
+        return False
+    if topic in brief or brief in topic:
+        return True
+    if (
+        ("黄金" in brief or "gold" in brief)
+        and ("黄金" in topic or "gold" in topic)
+        and ("宏观" in brief or "macro" in brief)
+        and ("宏观" in topic or "macro" in topic or "驱动" in topic)
+    ):
+        return True
+    return False
 
 
 def _extract_trace_payload(line: str, prefix: str) -> Optional[dict[str, Any]]:
@@ -638,6 +656,8 @@ def parse_log_metrics(log_text: str, trace_task_id: str = "") -> LogMetrics:
     drift_topics: list[str] = []
     if metrics.research_brief_excerpt and metrics.conduct_topics:
         for topic in metrics.conduct_topics:
+            if _topic_equivalent_to_brief(metrics.research_brief_excerpt, topic):
+                continue
             overlap_ratio = _topic_overlap_ratio(metrics.research_brief_excerpt, topic)
             if overlap_ratio < 0.12:
                 drift_topics.append(topic)

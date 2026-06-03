@@ -147,6 +147,7 @@ class AgentState(TypedDict, total=False):
     notes: List[str]
     raw_notes: List[str]
     research_brief: str
+    research_plan: Dict[str, Any]
     final_report: str
     structured_findings: str
     structured_findings_payload: Dict[str, Any]
@@ -166,6 +167,8 @@ class AgentState(TypedDict, total=False):
     report_contract: Dict[str, Any]
     report_plan: Dict[str, Any]
     report_verification: Dict[str, Any]
+    claim_grounding: Dict[str, Any]
+    resolved_conflicts: List[Dict[str, Any]]
     structured_findings_origin: str
     search_failure_hits: int
     execution_summary: Dict[str, Any]

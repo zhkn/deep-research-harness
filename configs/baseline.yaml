@@ -1,0 +1,5 @@
+# Baseline harness configuration.
+# 第一版 Harness 使用历史 fixture 形成低成本 baseline。
+max_concurrency: 1
+use_fixtures_only: true
+eval_tier: smoke

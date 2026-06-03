@@ -7,12 +7,17 @@ ARG app_dir="/opt/python"
 RUN mkdir -p ${app_dir}
 RUN chown -R admin:admin ${app_dir}
 COPY main_fastapi.py ${app_dir}
-COPY deep_researcher.py ${app_dir}
-COPY autobots_client.py ${app_dir}
+COPY api ${app_dir}/api
 COPY core ${app_dir}/core
+COPY pipeline ${app_dir}/pipeline
+COPY report ${app_dir}/report
 COPY prompts ${app_dir}/prompts
 COPY modules ${app_dir}/modules
 COPY tools ${app_dir}/tools
+COPY harness ${app_dir}/harness
+COPY configs ${app_dir}/configs
+COPY benchmark_evaluator.py benchmark_suite.py report_generation_utils.py ${app_dir}/
+COPY research_brief_utils.py researcher_loop_utils.py structured_findings_utils.py ${app_dir}/
 COPY .env ${app_dir}
 
 # 设置文件和目录权限

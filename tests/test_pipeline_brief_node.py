@@ -3,7 +3,7 @@
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from deep_researcher import write_research_brief
+from pipeline.brief import write_research_brief
 
 
 class _FakeBriefModel:
@@ -20,7 +20,7 @@ class _FakeBriefModel:
 async def test_write_research_brief_uses_plain_model_output_without_structured_output(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr("deep_researcher.init_chat_model", lambda **kwargs: _FakeBriefModel())
+    monkeypatch.setattr("pipeline.brief.init_chat_model", lambda **kwargs: _FakeBriefModel())
 
     state = {"messages": [HumanMessage(content="agent harness是什么，怎么开始搭建")]}
     config = {
@@ -37,6 +37,6 @@ async def test_write_research_brief_uses_plain_model_output_without_structured_o
 
     result = await write_research_brief(state, config)
 
-    assert result.goto == "research_supervisor"
+    assert result.goto == "build_research_plan"
     assert "agent harness" in result.update["research_brief"].lower()
     assert result.update["supervisor_messages"][1].content == result.update["research_brief"]

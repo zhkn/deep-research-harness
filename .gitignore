@@ -10,7 +10,6 @@ __pycache__/
 # deep_research_debug.log
 .dockerignore
 .DS_Store
-.env.example
 FINANCIAL_QUANTITATIVE_ENFORCEMENT.md
 listForAgent_mcp.txt
 workflow_interface.txt

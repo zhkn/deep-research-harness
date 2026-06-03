@@ -10,9 +10,9 @@ from core.utils import (
     extract_partial_array_objects,
     invoke_with_timeout_and_retries,
     load_json_relaxed,
-    normalize_search_tool_args,
     sanitize_text_for_evidence_extraction,
 )
+from core.tool_protocol import normalize_search_tool_args
 from modules.evidence_module import (
     build_fast_evidence_summary,
     build_heuristic_coverage_matrix,
@@ -135,7 +135,7 @@ async def test_invoke_with_timeout_and_retries_retries_transient_model_error(
             raise RuntimeError("Decode server is overloaded")
         return "ok"
 
-    monkeypatch.setattr("core.utils.asyncio.sleep", no_sleep)
+    monkeypatch.setattr("core.model_clients.asyncio.sleep", no_sleep)
 
     result = await invoke_with_timeout_and_retries(
         flaky_call,
@@ -283,7 +283,7 @@ def test_chunk_facts_for_reduce_splits_by_token_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "modules.evidence_module.count_tokens",
+        "evidence.synthesis.count_tokens",
         lambda text, _model: len(str(text)) * 20,
     )
 

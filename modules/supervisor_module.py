@@ -22,27 +22,33 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from core.configuration import Configuration
-from core.state import ConductResearch, ResearchComplete, SupervisorState
-from modules.researcher_module import compute_context_input_budget, researcher_subgraph
-from researcher_loop_utils import observation_signal_snapshot
-from core.utils import (
-    describe_exception_for_logs,
+from core.model_clients import (
     get_api_key_for_model,
     get_model_input_token_limit,
-    get_today_str,
-    get_notes_from_tool_calls,
     invoke_with_timeout_and_retries,
     is_token_limit_exceeded,
-    normalize_think_tool_args,
+)
+from core.shared_utils import describe_exception_for_logs, get_today_str
+from core.state import ConductResearch, ResearchComplete, SupervisorState
+from core.token_utils import truncate_content_by_tokens_preserving_urls
+from core.tool_protocol import (
     extract_tool_calls_with_llm,
+    get_notes_from_tool_calls,
+    normalize_think_tool_args,
     parse_tool_calls_from_content,
     recover_tool_calls_from_invalid,
     think_tool,
-    truncate_content_by_tokens_preserving_urls,
+)
+from modules.researcher_module import compute_context_input_budget, researcher_subgraph
+from researcher_loop_utils import observation_signal_snapshot
+from core.utils import (
     truncate_topic_for_logging,
 )
 from prompts.templates import lead_researcher_prompt
-from research_brief_utils import extract_brief_anchor_terms as extract_brief_anchor_terms_from_brief
+from research_brief_utils import (
+    extract_brief_anchor_terms as extract_brief_anchor_terms_from_brief,
+    has_unsupported_scope_expansion,
+)
 
 logger = logging.getLogger("DeepResearch")
 TRACE_SUPERVISOR_DISPATCH_PREFIX = "TRACE_SUPERVISOR_DISPATCH"
@@ -405,6 +411,15 @@ def topic_matches_research_brief(research_brief: str, topic: str) -> bool:
     return len(english_overlap) >= 2
 
 
+def extract_scope_anchor_from_brief(research_brief: str) -> str:
+    """Prefer the embedded original request when checking subtask scope."""
+    brief = str(research_brief or "").strip()
+    match = re.search(r"用户原始请求[:：]\s*(.+)", brief)
+    if match:
+        return match.group(1).strip()
+    return brief
+
+
 def normalize_conduct_research_args(
     args: object,
     research_brief: str,
@@ -436,11 +451,28 @@ def normalize_conduct_research_args(
     ).strip()
 
     brief_text = str(research_brief or "").strip()
-    overlap_count, overlap_ratio = topic_overlap_metrics(brief_text, raw_topic)
+    candidate_scope = " ".join(
+        str(item or "").strip()
+        for item in (
+            raw_topic,
+            args.get("sub_question"),
+            args.get("brief_anchor_excerpt"),
+            " ".join(str(term) for term in (args.get("must_include_terms") or [])),
+        )
+        if str(item or "").strip()
+    )
+    scope_anchor = extract_scope_anchor_from_brief(brief_text)
+    if brief_text and has_unsupported_scope_expansion(candidate_scope, scope_anchor):
+        return (
+            None,
+            f"子任务新增了用户未要求的研究范围，已拒绝执行: {truncate_topic_for_logging(raw_topic, 12)}",
+        )
+
+    overlap_count, overlap_ratio = topic_overlap_metrics(brief_text, candidate_scope)
     if (
         brief_text
         and len(raw_topic) < 240
-        and not topic_matches_research_brief(brief_text, raw_topic)
+        and not topic_matches_research_brief(brief_text, candidate_scope)
         and overlap_count == 0
         and overlap_ratio < 0.12
     ):
@@ -604,7 +636,7 @@ async def supervisor(
     if configurable.enable_context_pruning:
         try:
             from core.context_manager import optimize_researcher_context
-            
+
             # Calculate safe input budget
             input_limit = (
                 get_model_input_token_limit(configurable.research_model)
@@ -616,9 +648,9 @@ async def supervisor(
                 input_limit,
                 output_buffer,
             )
-            
+
             original_count = len(supervisor_messages_for_call)
-            
+
             # Optimize context using research_brief as current_query
             supervisor_messages_for_call = optimize_researcher_context(
                 messages=supervisor_messages_for_call,
@@ -630,7 +662,7 @@ async def supervisor(
             )
             if len(supervisor_messages_for_call) > 24:
                 supervisor_messages_for_call = supervisor_messages_for_call[:1] + supervisor_messages_for_call[-23:]
-            
+
             optimized_count = len(supervisor_messages_for_call)
             logger.info(
                 f"[Context Optimization] Supervisor context optimized: "

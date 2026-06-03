@@ -152,6 +152,18 @@ def test_parse_log_metrics_detects_duplicate_reports_and_drift_topics() -> None:
     assert metrics.duplicate_report_flag is True
 
 
+def test_parse_log_metrics_does_not_mark_equivalent_gold_macro_subtopic_as_drift() -> None:
+    log_text = """
+2026-05-31 23:16:51,982 - INFO - 研究简报生成完毕 (前100字): 研究对象：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。目标问题：围绕用户请求形成一份可执行的研究简报...
+2026-05-31 23:16:58,287 - INFO - Supervisor 的回复: content='...' tool_calls=[{'name': 'ConductResearch', 'args': {'research_topic': '黄金价格主要宏观驱动因素', 'sub_question': '用两句以内的话列出影响黄金价格的常见宏观因素，并给出一个公开可验证的来源'}}]
+""".strip()
+
+    metrics = parse_log_metrics(log_text)
+
+    assert metrics.topic_drift_flag is False
+    assert metrics.drift_topics == []
+
+
 def test_parse_log_metrics_detects_section_grounding_fallbacks() -> None:
     log_text = """
 2026-03-18 18:54:37,665 - WARNING - 最终报告章节锚定偏弱，改用确定性证据回退: section=1. 执行摘要 local_refs=5 body_refs=0

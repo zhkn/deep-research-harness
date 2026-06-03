@@ -2,7 +2,7 @@
 
 import asyncio
 
-from deep_researcher import delivery_decision
+from pipeline.delivery import delivery_decision
 
 
 def test_delivery_decision_selects_standard_report_when_evidence_is_sufficient() -> None:

@@ -1,0 +1,70 @@
+"""Utilities for report-contract planning and section assembly."""
+
+from report.citations import (
+    build_reference_subset,
+    build_reference_topic_hints,
+    count_valid_reference_numbers,
+    extract_doi_identifier,
+    extract_patent_identifier,
+    extract_reference_numbers_from_text,
+    extract_source_aliases,
+    force_attach_citations_to_section_body,
+    infer_public_source_url,
+    is_probably_low_value_reference,
+    resolve_citation_number,
+    score_reference_relevance,
+    should_keep_reference_entry,
+    strip_unsupported_numeric_references,
+)
+from report.verification import (
+    build_report_verification_result,
+    report_text_looks_like_failure,
+    verify_report_contract_alignment,
+    verify_report_mode_compliance,
+    verify_report_references,
+)
+from report.contract import (
+    build_concise_answer_title,
+    build_fallback_report_contract,
+    build_fallback_report_title,
+    build_report_plan,
+    contains_chinese_text,
+    extract_json_object_from_text,
+    is_concise_answer_request,
+    match_report_section_keys,
+    normalize_report_section_key,
+    parse_report_contract_payload,
+    rebalance_report_section_targets,
+    report_contract_looks_misaligned,
+    should_allow_monolithic_report_repair,
+    should_enter_evidence_gap_mode,
+    should_retry_with_monolithic_report,
+    strip_section_title_numbering,
+)
+from report.rendering import (
+    build_evidence_gap_report,
+    extract_evidence_gap_lines,
+    extract_provisional_findings_lines,
+    extract_report_sections,
+    extract_research_questions,
+    format_user_facing_report,
+    render_report_markdown,
+    split_report_references,
+)
+from report.sections import (
+    build_cluster_packets_from_clusters,
+    build_grounded_fallback_section_body,
+    build_section_attempt_summary,
+    build_section_degradation_prompt_block,
+    build_section_evidence_overview,
+    clean_generated_section_body,
+    dedupe_report_paragraphs,
+    evaluate_section_quality,
+    extract_evidence_headings_from_pack,
+    extract_evidence_lines_from_pack,
+    extract_tagged_block,
+    identify_underfilled_report_sections,
+    merge_section_cluster_packets_with_topics,
+    score_section_packet_relevance,
+)
+

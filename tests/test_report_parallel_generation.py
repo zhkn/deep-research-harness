@@ -20,14 +20,17 @@ from report_generation_utils import (
     match_report_section_keys,
     merge_section_cluster_packets_with_topics,
     parse_report_contract_payload,
+    report_contract_looks_misaligned,
     report_text_looks_like_failure,
     render_report_markdown,
     score_section_packet_relevance,
     strip_unsupported_numeric_references,
     should_enter_evidence_gap_mode,
+    should_allow_monolithic_report_repair,
     should_retry_with_monolithic_report,
     build_section_degradation_prompt_block,
     evaluate_section_quality,
+    verify_report_mode_compliance,
 )
 
 
@@ -150,12 +153,93 @@ def test_build_fallback_report_contract_contains_summary_and_conclusion() -> Non
     assert titles[2] == "3. 商业化时间判断"
 
 
+def test_build_fallback_report_contract_uses_concise_answer_sections() -> None:
+    contract = build_fallback_report_contract(
+        research_brief=(
+            "研究对象：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。\n"
+            "用户原始请求：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。"
+        ),
+        available_keys=["现状与关键事实", "驱动因素与机制", "风险与不确定性"],
+        target_min_chars=16000,
+    )
+
+    titles = [section["title"] for section in contract["sections"]]
+    joined_titles = " ".join(titles)
+
+    assert contract["title"].startswith("用两句话总结黄金价格")
+    assert contract["compact_answer"] is True
+    assert contract["target_min_chars"] <= 1800
+    assert len(contract["sections"]) <= 4
+    assert sum(section["target_chars"] for section in contract["sections"]) <= 1800
+    assert "商业化" not in joined_titles
+    assert "竞争格局" not in joined_titles
+    assert any("简要答案" in title or "直接答案" in title for title in titles)
+    assert any("来源" in title for title in titles)
+
+
+def test_compact_answer_contract_disables_monolithic_repair() -> None:
+    contract = build_fallback_report_contract(
+        research_brief="用户原始请求：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。",
+        available_keys=["现状与关键事实"],
+        target_min_chars=16000,
+    )
+
+    assert should_allow_monolithic_report_repair(contract) is False
+
+
+def test_report_contract_misalignment_detects_short_answer_commercial_template() -> None:
+    contract = {
+        "title": "象研究报告",
+        "sections": [
+            {"title": "1. 执行摘要"},
+            {"title": "2. 现状与关键事实"},
+            {"title": "3. 商业化时间判断"},
+            {"title": "4. 领先参与者与竞争格局"},
+            {"title": "5. 风险与不确定性"},
+            {"title": "6. 结论与建议"},
+        ],
+    }
+
+    assert report_contract_looks_misaligned(
+        "用户原始请求：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。",
+        contract,
+    )
+
+
 def test_build_fallback_report_title_sanitizes_raw_user_request() -> None:
     title = build_fallback_report_title(
         "我需要在 2026–2035 年这一时间窗口内，对全球固态电池（all-solid-state battery, ASSB）做系统分析。"
     )
 
     assert title == "全球固态电池研究报告（2026-2035）"
+
+
+def test_build_fallback_report_title_prefers_original_request_field() -> None:
+    title = build_fallback_report_title(
+        "研究对象：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。\n"
+        "用户原始请求：用两句话总结黄金价格通常受哪些宏观因素影响，并引用一个公开来源。"
+    )
+
+    assert title.startswith("用两句话总结黄金价格")
+    assert "对象研究报告" not in title
+    assert "象研究报告" not in title
+
+
+def test_verify_report_mode_compliance_respects_explicit_short_minimum() -> None:
+    report_text = (
+        "# 简要答案\n\n"
+        "黄金价格通常受实际利率、美元走势、通胀预期和避险需求影响。[1]\n\n"
+        "## 参考资料\n[1] Source - https://example.com\n"
+    )
+
+    result = verify_report_mode_compliance(
+        report_text,
+        "standard_report",
+        minimum_body_chars=40,
+    )
+
+    assert "standard_report_body_too_short" not in result["reasons"]
+    assert "report_body_below_min_chars" not in result["reasons"]
 
 
 def test_build_fallback_report_title_strips_json_artifacts() -> None:
@@ -437,7 +521,7 @@ def test_build_evidence_gap_report_produces_deliverable_sections() -> None:
 def test_extract_evidence_gap_lines_skips_internal_diagnostics() -> None:
     lines = extract_evidence_gap_lines(
         """
-- 调用 financial_calculator_tool 查询 2022-2026 年行业基准值
+- 调用 think_tool 汇总内部诊断信息
 - 审查反馈：研究员仅输出一行工具报错信息
 - 公开网络未检索到健康经纬CRM平台 2022-2026 年人群分层模型
 - 未列出已尝试的检索关键词与范围
@@ -447,7 +531,7 @@ def test_extract_evidence_gap_lines_skips_internal_diagnostics() -> None:
         max_items=8,
     )
 
-    assert "调用 financial_calculator_tool 查询 2022-2026 年行业基准值" not in lines
+    assert "调用 think_tool 汇总内部诊断信息" not in lines
     assert not any("审查反馈" in line for line in lines)
     assert "公开网络未检索到健康经纬CRM平台 2022-2026 年人群分层模型" in lines
     assert "未列出已尝试的检索关键词与范围" in lines
