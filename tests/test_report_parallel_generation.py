@@ -32,6 +32,7 @@ from report_generation_utils import (
     evaluate_section_quality,
     verify_report_mode_compliance,
 )
+from pipeline.final_report_section_enrichment import ground_section_body_with_evidence
 
 
 def test_match_report_section_keys_prefers_semantic_overlap() -> None:
@@ -422,6 +423,35 @@ def test_build_section_degradation_prompt_block_returns_levels() -> None:
     assert "compact" in compact
     assert "simplified" in simplified
     assert normal == ""
+
+
+def test_ground_section_body_with_evidence_falls_back_for_weak_grounding() -> None:
+    result = ground_section_body_with_evidence(
+        section={
+            "title": "2. 风险与不确定性",
+            "purpose": "说明公开证据边界",
+            "write_mode": "parallel",
+        },
+        section_body="这一节给出结论[99]。",
+        local_evidence_pack="- 公开披露仍不足以支持确定量产时间[1][2]。",
+        reference_lines=[
+            "[1] Source A - https://example.com/a",
+            "[2] Source B - https://example.com/b",
+        ],
+        local_reference_list="[1] Source A\n[2] Source B",
+        structured_findings_excerpt="公开披露仍不足",
+        evidence_summary_excerpt="证据摘要",
+        evidence_digest_excerpt="- 公开披露仍不足[1]",
+        full_reference_list="[1] Source A\n[2] Source B",
+        section_cluster_packets={},
+        all_section_cluster_packets=[],
+    )
+
+    assert result["weak_grounding"] is True
+    assert result["local_ref_count"] == 2
+    assert result["final_body_ref_count"] >= 1
+    assert "[99]" not in result["section_body"]
+    assert "公开披露仍不足" in result["section_body"]
 
 
 def test_evaluate_section_quality_flags_short_body_and_missing_refs() -> None:

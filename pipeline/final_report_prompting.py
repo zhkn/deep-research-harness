@@ -9,8 +9,14 @@ from core.token_utils import (
     truncate_content_by_tokens_preserving_urls,
     truncate_content_preserving_head_tail,
 )
+from pipeline.final_report_sections import format_section_list
 from pipeline.final_report_text import extract_second_level_sections, split_sources_section
-from prompts.templates import final_report_generation_prompt
+from prompts.templates import (
+    final_report_generation_prompt,
+    final_report_parallel_section_prompt,
+    final_report_serial_section_prompt,
+)
+from report.sections import build_section_degradation_prompt_block
 
 
 def build_final_report_prompt(
@@ -77,6 +83,101 @@ def build_section_expansion_context(body_text: str, model_name: str) -> str:
             f"</SECTION>"
         )
     return "\n\n".join(blocks)
+
+
+def build_section_generation_prompt(
+    *,
+    section: dict,
+    report_title: str,
+    contract_sections: list[dict],
+    completed_body: str,
+    compact: bool,
+    degrade_level: str,
+    local_evidence_pack: str,
+    reference_context: str,
+    structured_findings_excerpt: str,
+    structured_findings_guardrails: str,
+    model_name: str,
+    date: str,
+) -> str:
+    """Build a per-section generation prompt.
+
+    构建单章节生成 prompt。
+    """
+
+    section_title = str(section.get("title") or "").strip()
+    contract_sections_text = format_section_list(contract_sections)
+    must_cover = "\n".join(
+        f"- {item}" for item in (section.get("must_cover") or [])
+    ) or "- 结合证据写出完整论证链条"
+    avoid_overlap_with = "\n".join(
+        f"- {item}" for item in (section.get("avoid_overlap_with") or [])
+    ) or "- 尽量避免重复其他章节已有铺垫"
+    section_index = next(
+        (
+            idx
+            for idx, item in enumerate(contract_sections)
+            if str(item.get("title") or "").strip() == section_title
+        ),
+        -1,
+    )
+    previous_section = (
+        str(contract_sections[section_index - 1].get("title") or "").strip()
+        if section_index > 0
+        else "无"
+    )
+    next_section = (
+        str(contract_sections[section_index + 1].get("title") or "").strip()
+        if 0 <= section_index < len(contract_sections) - 1
+        else "无"
+    )
+    write_mode = str(section.get("write_mode") or "parallel").strip().lower()
+    degradation_block = build_section_degradation_prompt_block(
+        degrade_level,
+        chinese=any("\u4e00" <= char <= "\u9fff" for char in report_title),
+    )
+    if write_mode in {"summary", "conclusion"}:
+        return final_report_serial_section_prompt.format(
+            report_title=report_title,
+            all_sections=contract_sections_text,
+            section_title=section_title,
+            section_purpose=section.get("purpose", ""),
+            target_chars=section.get("target_chars", 0),
+            write_mode=write_mode,
+            must_cover=must_cover,
+            avoid_overlap_with=avoid_overlap_with,
+            completed_body=truncate_prompt_field(
+                completed_body,
+                6500 if not compact else 3200,
+                "head_tail",
+                model_name,
+            ),
+            local_evidence_pack=local_evidence_pack
+            or "暂无专属章节证据包，可结合已完成章节做综合判断。",
+            structured_findings_excerpt=structured_findings_excerpt,
+            structured_findings_guardrails=structured_findings_guardrails,
+            reference_list=reference_context,
+            date=date,
+        ) + degradation_block
+
+    return final_report_parallel_section_prompt.format(
+        report_title=report_title,
+        all_sections=contract_sections_text,
+        section_title=section_title,
+        section_purpose=section.get("purpose", ""),
+        target_chars=section.get("target_chars", 0),
+        write_mode=write_mode,
+        must_cover=must_cover,
+        avoid_overlap_with=avoid_overlap_with,
+        previous_section=previous_section or "无",
+        next_section=next_section or "无",
+        local_evidence_pack=local_evidence_pack
+        or "暂无专属章节证据包，可结合结构化发现与全局约束写作。",
+        structured_findings_excerpt=structured_findings_excerpt,
+        structured_findings_guardrails=structured_findings_guardrails,
+        reference_list=reference_context,
+        date=date,
+    ) + degradation_block
 
 
 def truncate_prompt_field(

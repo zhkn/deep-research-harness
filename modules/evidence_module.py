@@ -2,12 +2,10 @@
 
 """深度研究代理的证据整理模块。"""
 
-import json
 import logging
 from typing import Literal
 
 from langchain.chat_models import init_chat_model
-from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 
@@ -18,18 +16,9 @@ from core.state import (
     EvidenceSynthesisResult,
 )
 from core.token_utils import (
-    count_tokens,
     truncate_content_by_tokens_preserving_urls,
 )
-from core.model_clients import (
-    get_api_key_for_model,
-    invoke_with_timeout_and_retries,
-)
-from core.utils import (
-    compute_compact_fact_limit,
-    compute_fact_extraction_chunk_budget,
-    sanitize_text_for_evidence_extraction,
-)
+from evidence.chunk_planning import plan_fact_extraction_chunks
 from evidence.coverage import (
     compute_citation_candidate_count,
     compute_fact_source_count,
@@ -60,16 +49,27 @@ from evidence.facts import (
     select_diverse_facts,
     select_facts_for_synthesis,
 )
+from evidence.model_setup import build_evidence_model_bundle
 from evidence.reduce_orchestration import (
     build_coverage_matrix,
     extract_coverage_sections,
     merge_batch_summaries,
+)
+from evidence.reduce_runner import (
+    ensure_minimum_coverage_sections,
+    run_reduce_or_fast_synthesis,
 )
 from evidence.reduce_payloads import (
     build_cluster_summaries,
     chunk_list,
     dedupe_list,
     normalize_fact_payload,
+)
+from evidence.scoring import (
+    build_evidence_digest,
+    build_quality_note,
+    build_scored_facts_payload,
+    select_digest_facts,
 )
 from evidence.source_registry import (
     build_source_registry,
@@ -79,10 +79,8 @@ from evidence.source_registry import (
     merge_source_registries,
     normalize_target_text,
 )
+from evidence.state_updates import build_evidence_execution_summary
 from evidence.synthesis import build_fast_evidence_summary, chunk_facts_for_reduce
-from prompts.templates import (
-    evidence_reduce_prompt,
-)
 logger = logging.getLogger("DeepResearch")
 
 configurable_model = init_chat_model(
@@ -141,127 +139,47 @@ async def evidence_synthesis(
             target_min_total_facts,
         )
 
-    model_name = configurable.evidence_synthesis_model
-    model_config = {
-        "model": configurable.evidence_synthesis_model,
-        "api_key": get_api_key_for_model(configurable.evidence_synthesis_model, config),
-        "tags": ["langsmith:nostream"],
-        "temperature": 0.1,
-        "top_p": 1,
-    }
-    fact_max_tokens = min(
-        configurable.evidence_synthesis_model_max_tokens,
-        configurable.evidence_synthesis_fact_max_tokens,
+    model_bundle = build_evidence_model_bundle(
+        configurable=configurable,
+        config=config,
+        configurable_model=configurable_model,
+        fact_schema=EvidenceFactBatch,
+        reduce_schema=EvidenceSynthesisResult,
     )
-    fallback_fact_max_tokens = max(256, fact_max_tokens // 2)
-    main_max_facts = compute_compact_fact_limit(
-        configurable.evidence_synthesis_max_facts_per_chunk,
-        fact_max_tokens,
-    )
-    fallback_max_facts = compute_compact_fact_limit(
-        configurable.evidence_synthesis_max_facts_per_chunk,
-        fallback_fact_max_tokens,
-    )
-    fact_model_config = {
-        **model_config,
-        "max_tokens": fact_max_tokens,
-    }
-    fallback_fact_model_config = {
-        **model_config,
-        "max_tokens": fallback_fact_max_tokens,
-    }
-    reduce_model_config = {
-        **model_config,
-        "max_tokens": configurable.evidence_synthesis_model_max_tokens,
-    }
-    fact_model = (
-        configurable_model.with_structured_output(EvidenceFactBatch)
-        .with_retry(stop_after_attempt=configurable.max_structured_output_retries)
-        .with_config(fact_model_config)
-    )
-    fallback_fact_model = (
-        configurable_model.with_structured_output(EvidenceFactBatch)
-        .with_retry(stop_after_attempt=configurable.max_structured_output_retries)
-        .with_config(fallback_fact_model_config)
-    )
-    fact_raw_model = configurable_model.with_config(fact_model_config)
-    fallback_fact_raw_model = configurable_model.with_config(
-        fallback_fact_model_config
-    )
-    reduce_model = (
-        configurable_model.with_structured_output(EvidenceSynthesisResult)
-        .with_retry(stop_after_attempt=configurable.max_structured_output_retries)
-        .with_config(reduce_model_config)
-    )
+    model_name = model_bundle.model_name
 
-    # Evidence extraction should fail fast on slow/overloaded providers.
-    # Keep the timeout bounded to protect end-to-end latency targets.
-    fact_timeout_seconds = min(
-        configurable.evidence_synthesis_timeout_seconds,
-        max(45, configurable.llm_request_timeout_seconds),
-        180,
+    chunk_plan = plan_fact_extraction_chunks(
+        raw_notes_text=raw_notes_text,
+        notes_text=notes_text,
+        existing_facts=existing_facts,
+        configurable=configurable,
+        model_name=model_name,
+        fact_max_tokens=model_bundle.fact_max_tokens,
+        logger=logger,
     )
-
-    max_chunk_tokens = compute_fact_extraction_chunk_budget(
-        configurable.evidence_synthesis_chunk_tokens,
-        model_name,
-        fact_max_tokens,
-    )
-    min_chunk_tokens = 600
-    extraction_text = raw_notes_text
-    raw_notes_tokens = count_tokens(raw_notes_text, model_name) if raw_notes_text else 0
-    notes_tokens = count_tokens(notes_text, model_name) if notes_text else 0
-    if raw_notes_tokens >= 12000 and notes_text:
-        extraction_text = notes_text
-        logger.info(
-            "raw_notes 过大，切换为 notes 做事实抽取以提升速度: raw_tokens=%s notes_tokens=%s",
-            raw_notes_tokens,
-            notes_tokens,
-        )
-
-    extraction_notes_text = (
-        sanitize_text_for_evidence_extraction(extraction_text) or extraction_text
-    )
-    raw_chunks = split_text_by_tokens(
-        extraction_notes_text, max_chunk_tokens, model_name
-    )
-
-    # Keep extraction fast: sample fewer chunks when we already have facts.
-    # 已有 facts 时减少采样 chunk 数量以控制时长。
-    max_extraction_chunks = 8 if not existing_facts else 6
-    selected_chunk_indexes = list(range(len(raw_chunks)))
-    if len(raw_chunks) > max_extraction_chunks:
-        selected_chunk_indexes = select_representative_chunk_indexes(
-            len(raw_chunks), max_extraction_chunks
-        )
-        logger.info(
-            "事实抽取启用分块采样: total_chunks=%s sampled=%s",
-            len(raw_chunks),
-            len(selected_chunk_indexes),
-        )
 
     extracted_facts = []
 
     # Hard cap for extraction output to protect latency and downstream prompt size.
     max_extracted_facts = 240
-    if extraction_text and not skip_raw_notes_extraction:
-        for chunk_index in selected_chunk_indexes:
-            chunk = raw_chunks[chunk_index]
+    if chunk_plan.extraction_text and not skip_raw_notes_extraction:
+        for chunk_index in chunk_plan.selected_chunk_indexes:
+            chunk = chunk_plan.raw_chunks[chunk_index]
             chunk_id = str(chunk_index + 1)
             try:
                 extracted_facts.extend(
                     await extract_chunk_with_backoff(
                         chunk,
                         chunk_id,
-                        max_chunk_tokens,
-                        fact_model=fact_model,
-                        fallback_fact_model=fallback_fact_model,
-                        fact_raw_model=fact_raw_model,
-                        fallback_fact_raw_model=fallback_fact_raw_model,
-                        main_max_facts=main_max_facts,
-                        fallback_max_facts=fallback_max_facts,
-                        fact_timeout_seconds=fact_timeout_seconds,
-                        min_chunk_tokens=min_chunk_tokens,
+                        chunk_plan.max_chunk_tokens,
+                        fact_model=model_bundle.fact_model,
+                        fallback_fact_model=model_bundle.fallback_fact_model,
+                        fact_raw_model=model_bundle.fact_raw_model,
+                        fallback_fact_raw_model=model_bundle.fallback_fact_raw_model,
+                        main_max_facts=model_bundle.main_max_facts,
+                        fallback_max_facts=model_bundle.fallback_max_facts,
+                        fact_timeout_seconds=model_bundle.fact_timeout_seconds,
+                        min_chunk_tokens=chunk_plan.min_chunk_tokens,
                         model_name=model_name,
                     )
                 )
@@ -284,7 +202,7 @@ async def evidence_synthesis(
             except Exception as e:
                 logger.exception(f"证据抽取失败（Chunk {chunk_id}）: {e}")
                 continue
-    elif extraction_text and skip_raw_notes_extraction:
+    elif chunk_plan.extraction_text and skip_raw_notes_extraction:
         logger.info("已有 evidence_facts，跳过 raw_notes 抽取")
 
     if extracted_facts:
@@ -311,36 +229,7 @@ async def evidence_synthesis(
         item["url"]: item["label"] for item in source_registry if item.get("url")
     }
 
-    evidence_digest = ""
-
-    fact_by_id = {
-        str(fact.get("fact_id", "")).strip(): fact
-        for fact in evidence_facts
-        if str(fact.get("fact_id", "")).strip()
-    }
-
-    scored_facts_payload = []
-    for item in evidence_facts:
-        normalized = normalize_fact_payload(item, model_name)
-        score = estimate_fact_quality_score(normalized)
-        normalized["quality_score"] = score
-        normalized["composite_score"] = score["composite"]
-        scored_facts_payload.append(normalized)
-
-    ordered_scored = sorted(
-        scored_facts_payload,
-        key=lambda item: float(item.get("composite_score", 0.0)),
-        reverse=True,
-    )
-    digest_payload = select_diverse_facts(ordered_scored, 120)
-    digest_facts: list[dict] = []
-    digest_seen_ids = set()
-    for item in digest_payload:
-        fact_id = str(item.get("fact_id", "")).strip()
-        if not fact_id or fact_id in digest_seen_ids:
-            continue
-        digest_seen_ids.add(fact_id)
-        digest_facts.append(fact_by_id.get(fact_id, item))
+    scored_facts_payload = build_scored_facts_payload(evidence_facts, model_name)
 
     # 第2轮：证据质量升级（相关性 -> 研究价值）
     # 高质量事实作为主集，但额外保留小批反证/争议/风险/不确定性样本。
@@ -359,31 +248,12 @@ async def evidence_synthesis(
         len(facts_payload),
     )
 
-    # Ensure the synthesis fact set is always present in evidence_facts for downstream lookup.
-    for item in facts_payload:
-        fact_id = str(item.get("fact_id", "")).strip()
-        if fact_id and fact_id not in digest_seen_ids:
-            digest_seen_ids.add(fact_id)
-            digest_facts.append(fact_by_id.get(fact_id, item))
-
-    evidence_facts = digest_facts
-
-    evidence_lines = []
-    for fact in evidence_facts:
-        claim = str(fact.get("claim", "")).strip()
-        if not claim:
-            continue
-        source = str(fact.get("source", "")).strip()
-        citation = format_source_link(source, registry_map)
-        score = estimate_fact_quality_score(fact)
-        line = f"- {claim} {citation} (score={score['composite']})".strip()
-        evidence_lines.append(line)
-    evidence_digest = "\n".join(evidence_lines)
-
-    evidence_summary = ""
-    coverage_matrix = {}
-    conflict_notes = []
-    evidence_clusters = []
+    evidence_facts = select_digest_facts(
+        evidence_facts,
+        scored_facts_payload,
+        facts_payload,
+    )
+    evidence_digest = build_evidence_digest(evidence_facts, registry_map)
 
     # 第4轮：维度矩阵化研究（默认章节维度）
     fallback_dimension_sections = FAST_COVERAGE_SECTIONS[:]
@@ -400,116 +270,48 @@ async def evidence_synthesis(
         model_name,
     )
     total_batches = len(facts_batches)
-    # Multi-batch reduce is the #1 latency & timeout culprit. Prefer heuristic
-    # synthesis once the evidence set spills into multiple batches.
-    use_fast_evidence_mode = total_batches >= 2 or len(facts_payload) >= 28
-    reduce_retry_budget = 0
-
-    if use_fast_evidence_mode:
-        logger.info(
-            "证据综合启用极速模式: 跳过 LLM reduce，使用启发式聚类与覆盖"
-        )
-        (
-            evidence_summary,
-            coverage_matrix,
-            conflict_notes,
-            evidence_clusters,
-        ) = run_fast_synthesis(
-            facts_payload,
-            evidence_facts,
-            fallback_dimension_sections,
-            registry_map,
-        )
-
-    elif total_batches == 1:
-        facts_json = json.dumps(facts_payload, ensure_ascii=False)
-        reduce_prompt = evidence_reduce_prompt.format(
-            research_brief=state.get("research_brief", ""),
-            facts_json=facts_json,
-        )
-        reduce_timeout_seconds = min(
-            configurable.evidence_synthesis_timeout_seconds,
-            240,
-        )
-        try:
-            reduce_response = await invoke_with_timeout_and_retries(
-                lambda: reduce_model.ainvoke([HumanMessage(content=reduce_prompt)]),
-                timeout_seconds=reduce_timeout_seconds,
-                max_retries=reduce_retry_budget,
-                log_label="证据归纳与冲突检测",
-            )
-            evidence_summary = reduce_response.evidence_summary
-            coverage_matrix = reduce_response.coverage_matrix or {}
-            conflict_notes = reduce_response.conflict_notes or []
-            evidence_clusters = [
-                cluster.model_dump() for cluster in reduce_response.evidence_clusters
-            ]
-        except Exception as e:
-            logger.exception(f"证据归纳失败，回退极速模式: {e}")
-            (
-                evidence_summary,
-                coverage_matrix,
-                conflict_notes,
-                evidence_clusters,
-            ) = run_fast_synthesis(
-                facts_payload,
-                evidence_facts,
-                fallback_dimension_sections,
-                registry_map,
-            )
-    else:
-        logger.info(
-            "证据综合检测到多批次证据集，强制回退极速模式: batches=%s facts=%s",
-            total_batches,
-            len(facts_payload),
-        )
-        (
-            evidence_summary,
-            coverage_matrix,
-            conflict_notes,
-            evidence_clusters,
-        ) = run_fast_synthesis(
-            facts_payload,
-            evidence_facts,
-            fallback_dimension_sections,
-            registry_map,
-        )
+    (
+        evidence_summary,
+        coverage_matrix,
+        conflict_notes,
+        evidence_clusters,
+        fast_synthesis_triggered,
+    ) = await run_reduce_or_fast_synthesis(
+        facts_payload=facts_payload,
+        facts_batches=facts_batches,
+        evidence_facts=evidence_facts,
+        fallback_dimension_sections=fallback_dimension_sections,
+        registry_map=registry_map,
+        research_brief=state.get("research_brief", ""),
+        configurable=configurable,
+        reduce_model=model_bundle.reduce_model,
+        logger=logger,
+    )
 
     # 第4轮补充：确保覆盖矩阵至少包含4个关键维度
-    if len(coverage_matrix.keys()) < 4:
-        for section in fallback_dimension_sections:
-            coverage_matrix.setdefault(section, [])
-            if len(coverage_matrix.keys()) >= 4:
-                break
+    coverage_matrix = ensure_minimum_coverage_sections(
+        coverage_matrix,
+        fallback_dimension_sections,
+    )
 
     # 第2轮补充：在摘要附加证据质量分布，便于后续写作优先使用高质量证据
-    if scored_facts_payload:
-        avg_score = sum(
-            float(item.get("composite_score", 0.0)) for item in scored_facts_payload
-        ) / max(len(scored_facts_payload), 1)
-        quality_note = (
-            f"\n\n[Evidence Quality] total={len(scored_facts_payload)}, "
-            f"high={len(high_quality_facts)}, low={len(low_quality_facts)}, "
-            f"avg_composite={avg_score:.3f}"
-        )
-        evidence_summary = (evidence_summary or "") + quality_note
+    evidence_summary = (evidence_summary or "") + build_quality_note(
+        scored_facts_payload,
+        high_quality_facts,
+        low_quality_facts,
+    )
 
-    section_coverage_ratio = compute_section_coverage_ratio(coverage_matrix)
-    fact_source_count = compute_fact_source_count(evidence_facts)
-    citation_candidate_count = compute_citation_candidate_count(
-        evidence_facts,
-        source_registry,
+    evidence_execution_summary = build_evidence_execution_summary(
+        state.get("execution_summary", {}) or {},
+        coverage_matrix=coverage_matrix,
+        evidence_facts=evidence_facts,
+        source_registry=source_registry,
+        fast_synthesis_triggered=fast_synthesis_triggered,
+        total_batches=total_batches,
     )
-    evidence_execution_summary = dict(state.get("execution_summary", {}) or {})
-    evidence_execution_summary.update(
-        {
-            "section_coverage_ratio": section_coverage_ratio,
-            "fact_source_count": fact_source_count,
-            "citation_candidate_count": citation_candidate_count,
-            "fast_synthesis_triggered": bool(use_fast_evidence_mode),
-            "evidence_batches": int(total_batches),
-        }
-    )
+    section_coverage_ratio = evidence_execution_summary["section_coverage_ratio"]
+    fact_source_count = evidence_execution_summary["fact_source_count"]
+    citation_candidate_count = evidence_execution_summary["citation_candidate_count"]
 
     return Command(
         goto="structured_findings_generation",

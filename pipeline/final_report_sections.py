@@ -29,6 +29,53 @@ def section_minimum_citations(section: dict[str, Any]) -> int:
     return 3
 
 
+def resolve_section_attempt_plan(
+    *,
+    section: dict[str, Any],
+    active_contract: dict[str, Any],
+    compact_answer: bool,
+    default_section_min_chars: int,
+    default_max_attempts: int,
+) -> dict[str, Any]:
+    """Resolve retry limits and degradation levels for one section.
+
+    解析单个章节的重试限制和降级写作级别。
+    """
+
+    section_title = str(section.get("title") or "").strip() or "unknown_section"
+    write_mode = str(section.get("write_mode") or "parallel").strip().lower()
+    section_min_chars = max(
+        120,
+        int(
+            section.get("min_chars")
+            or (
+                active_contract.get("section_min_chars")
+                if compact_answer
+                else default_section_min_chars
+            )
+            or 0
+        ),
+    )
+    max_attempts = max(
+        1,
+        int(
+            active_contract.get("section_max_attempts")
+            if compact_answer
+            else default_max_attempts
+        )
+        or 1,
+    )
+    attempt_levels = ["normal", "compact", "simplified"][:max_attempts]
+    if not attempt_levels:
+        attempt_levels = ["normal"]
+    return {
+        "section_title": section_title,
+        "write_mode": write_mode,
+        "section_min_chars": section_min_chars,
+        "attempt_levels": attempt_levels,
+    }
+
+
 def build_section_fallback_body(
     section: dict[str, Any],
     local_evidence_pack: str,

@@ -199,3 +199,82 @@ def test_evidence_fact_extraction_helpers_live_in_fact_extraction_module() -> No
         evidence_module.extract_chunk_with_backoff
         is fact_extraction.extract_chunk_with_backoff
     )
+
+
+def test_evidence_scoring_helpers_live_in_scoring_module() -> None:
+    from evidence import scoring
+    from modules import evidence_module
+
+    assert scoring.build_scored_facts_payload.__module__ == "evidence.scoring"
+    assert scoring.select_digest_facts.__module__ == "evidence.scoring"
+    assert scoring.build_evidence_digest.__module__ == "evidence.scoring"
+    assert scoring.build_quality_note.__module__ == "evidence.scoring"
+
+    assert evidence_module.build_scored_facts_payload is scoring.build_scored_facts_payload
+    assert evidence_module.select_digest_facts is scoring.select_digest_facts
+    assert evidence_module.build_evidence_digest is scoring.build_evidence_digest
+    assert evidence_module.build_quality_note is scoring.build_quality_note
+
+
+def test_evidence_reduce_runner_helpers_live_in_reduce_runner_module() -> None:
+    from evidence import reduce_runner
+    from modules import evidence_module
+
+    assert (
+        reduce_runner.run_reduce_or_fast_synthesis.__module__
+        == "evidence.reduce_runner"
+    )
+    assert (
+        reduce_runner.ensure_minimum_coverage_sections.__module__
+        == "evidence.reduce_runner"
+    )
+    assert (
+        evidence_module.run_reduce_or_fast_synthesis
+        is reduce_runner.run_reduce_or_fast_synthesis
+    )
+    assert (
+        evidence_module.ensure_minimum_coverage_sections
+        is reduce_runner.ensure_minimum_coverage_sections
+    )
+
+
+def test_evidence_state_update_helpers_live_in_state_updates_module() -> None:
+    from evidence import state_updates
+    from modules import evidence_module
+
+    assert (
+        state_updates.build_evidence_execution_summary.__module__
+        == "evidence.state_updates"
+    )
+    assert (
+        evidence_module.build_evidence_execution_summary
+        is state_updates.build_evidence_execution_summary
+    )
+
+
+def test_evidence_model_setup_helpers_live_in_model_setup_module() -> None:
+    from evidence import model_setup
+    from modules import evidence_module
+
+    assert (
+        model_setup.build_evidence_model_bundle.__module__
+        == "evidence.model_setup"
+    )
+    assert (
+        evidence_module.build_evidence_model_bundle
+        is model_setup.build_evidence_model_bundle
+    )
+
+
+def test_evidence_chunk_planning_helpers_live_in_chunk_planning_module() -> None:
+    from evidence import chunk_planning
+    from modules import evidence_module
+
+    assert (
+        chunk_planning.plan_fact_extraction_chunks.__module__
+        == "evidence.chunk_planning"
+    )
+    assert (
+        evidence_module.plan_fact_extraction_chunks
+        is chunk_planning.plan_fact_extraction_chunks
+    )

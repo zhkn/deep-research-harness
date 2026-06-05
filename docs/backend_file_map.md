@@ -52,20 +52,23 @@
 | `pipeline/final_report.py` | `final_report_generation` | 写最终报告和执行报告校验 |
 | `pipeline/final_report_planning.py` | `build_report_blueprint` | 最终报告蓝图 |
 | `pipeline/final_report_budget.py` | `extract_token_limits` / `compute_safety_tokens` | token 限制解析和安全预算 |
-| `pipeline/final_report_prompting.py` | prompt helpers | 整稿 prompt 构造、prompt 上下文构建和 findings 截断 |
+| `pipeline/final_report_prompting.py` | prompt helpers | 整稿 prompt 构造、章节生成 prompt 构造、prompt 上下文构建和 findings 截断 |
 | `pipeline/final_report_prompt_fields.py` | prompt field helpers | prompt 字段裁剪和预算压缩 |
 | `pipeline/final_report_text.py` | text cleanup helpers | 正文清洗、章节补充合并、伪引用清理 |
-| `pipeline/final_report_sections.py` | section helpers | 章节列表、章节引用阈值、章节 fallback |
-| `pipeline/final_report_sources.py` | source/citation helpers | 来源 registry 清理、引用编号、section evidence pack |
+| `pipeline/final_report_sections.py` | section helpers | 章节列表、章节引用阈值、章节尝试计划、章节 fallback |
+| `pipeline/final_report_sources.py` | source/citation helpers | 来源 registry 清理、来源上下文准备、引用编号、section evidence pack |
 | `pipeline/final_report_section_packets.py` | section packet helpers | 章节 cluster packet 构建、排序和选择 |
 | `pipeline/final_report_evidence_pack.py` | local evidence pack helper | 章节本地 evidence pack 构建和 prompt 上下文包装 |
-| `pipeline/final_report_section_enrichment.py` | section enrichment helper | 章节正文引用补齐 |
+| `pipeline/final_report_section_enrichment.py` | section body grounding/enrichment helper | 章节正文清洗、引用补齐和弱锚定 fallback |
 | `pipeline/final_report_fallback.py` | fallback helpers | 确定性报告构造、确定性报告 wrapper 和终端章节 fallback |
 | `pipeline/final_report_persistence.py` | `save_final_report_locally` | 最终报告本地落盘 |
 | `pipeline/final_report_guardrails.py` | `build_structured_findings_guardrails` | 结构化发现 guardrails |
 | `pipeline/final_report_grounding.py` | `ensure_sources_in_report` / `compute_coverage` / `measure_report_grounding` / `apply_report_grounding` / `build_cluster_grounding_supplements` / `build_section_reference_supplements` | 来源覆盖、证据锚定度量、coverage grounding 补齐和章节引用补齐 |
 | `pipeline/final_report_verification.py` | `verify_report_output` / `verify_current_report_output` | 报告校验 payload、当前上下文 wrapper 和 rewrite 标记 |
 | `pipeline/final_report_writer.py` | `call_report_writer` | 报告写作模型调用适配 |
+| `pipeline/final_report_orchestration.py` | `generate_parallel_report_from_contract` | 分章并行写作调度、章节失败 fallback 拼装 |
+| `pipeline/final_report_repair.py` | `build_section_budget_repair_prompt` / `build_incremental_expansion_prompt` / `build_global_length_repair_prompt` / `parse_section_supplements` / `apply_section_supplements_to_report_body` / `prepare_length_repair_output` / `prepare_single_repair_output` / `should_accept_length_repair` | 定稿补写/增量扩写/整稿长度修复 prompt 构造、章节补充解析过滤、正文回填、修复输出规范化和接受判断 |
+| `pipeline/final_report_finalization.py` | `finalize_report_for_verification` | 定稿清洗、无效引用处理、参考资料补齐和引用统计 |
 | `modules/claim_grounding_module.py` | `claim_grounding_check` | 校验关键 claim 是否被 evidence 支撑 |
 
 ## Agent 子图
@@ -87,7 +90,7 @@
 
 | 文件 | 职责 | 备注 |
 | --- | --- | --- |
-| `modules/evidence_module.py` | 模型装配、chunk 调度、fact scoring、LLM reduce 主路径、状态更新 | 证据综合主节点；覆盖率/来源统计、事实评分/筛选、启发式 coverage、摘要/分批、fact extraction、source registry、reduce payload、fast synthesis 和 reduce/coverage orchestration helper 已下沉到 `evidence/` |
+| `modules/evidence_module.py` | 状态读取、事实抽取循环、最终 Command 拼装 | 证据综合主节点；覆盖率/来源统计、事实评分/筛选、启发式 coverage、摘要/分批、fact extraction、source registry、reduce payload、fast synthesis、reduce/coverage orchestration、scoring/digest、reduce/fast fallback 主路径、状态摘要更新、模型装配和 chunk 调度已下沉到 `evidence/` |
 | `evidence/coverage.py` | 覆盖率、来源去重、URL 规范化、引用链接格式化 | `modules/evidence_module.py` 保留兼容导入 |
 | `evidence/facts.py` | 事实质量评分、边界信号识别、事实去重与筛选 | `modules/evidence_module.py` 保留兼容导入 |
 | `evidence/clusters.py` | 默认 coverage sections、启发式 cluster-to-section coverage | `modules/evidence_module.py` 保留兼容导入 |
@@ -98,8 +101,13 @@
 | `evidence/reduce_payloads.py` | reduce prompt 的 fact payload、列表分批、去重和 cluster 摘要 | `modules/evidence_module.py` 保留兼容导入 |
 | `evidence/fast_synthesis.py` | 极速模式下的启发式章节分配、聚类、coverage 和摘要生成 | `modules/evidence_module.py` 保留兼容导入 |
 | `evidence/reduce_orchestration.py` | 摘要合并、coverage section 提取、coverage matrix 生成的 LLM 编排 helper | `modules/evidence_module.py` 保留兼容导入 |
+| `evidence/scoring.py` | fact scoring payload、digest facts 选择、evidence digest、质量摘要 | `modules/evidence_module.py` 保留兼容导入 |
+| `evidence/reduce_runner.py` | LLM reduce 与 fast synthesis fallback 选择、覆盖矩阵最低章节补齐 | `modules/evidence_module.py` 保留兼容导入 |
+| `evidence/state_updates.py` | evidence execution summary 指标构造 | `modules/evidence_module.py` 保留兼容导入 |
+| `evidence/model_setup.py` | evidence fact/reduce 模型实例、token 限制、超时预算装配 | `modules/evidence_module.py` 保留兼容导入 |
+| `evidence/chunk_planning.py` | raw_notes/notes 选择、事实抽取分块和采样计划 | `modules/evidence_module.py` 保留兼容导入 |
 | `structured_findings_utils.py` | 结构化发现 packet、fallback findings、payload 合并 | final report 前的中间表达 |
-| `pipeline/final_report.py` | 最终报告节点编排 | 仍偏大，planning/budget/prompting/prompt fields/text/sections/sources/section packet/evidence pack/section enrichment/fallback/persistence/guardrails/coverage grounding/章节引用补齐/verification/writer helper 已拆到 `pipeline/final_report_*.py` |
+| `pipeline/final_report.py` | 最终报告节点编排 | 仍偏大，planning/budget/prompting/section generation prompting/prompt fields/text/sections/section attempt planning/sources/source context/section packet/evidence pack/section body grounding-enrichment/fallback/persistence/guardrails/coverage grounding/章节引用补齐/verification/writer helper/parallel orchestration/repair prompt/repair parsing/repair application/single repair normalization/length repair normalization/length repair decision/finalization 已拆到 `pipeline/final_report_*.py` |
 | `report/generation_utils.py` | 报告兼容聚合层 | 旧根文件 `report_generation_utils.py` 只做兼容导入 |
 | `report/contract.py` | 报告合同 helper | 已承载真实实现 |
 | `report/citations.py` | 引用和 reference helper | 已承载真实实现 |
@@ -155,7 +163,7 @@
 | P1 | `core/utils.py` | `core/token_utils.py`、`core/shared_utils.py`、`core/model_clients.py`、`core/search_clients.py`、`core/mcp_clients.py`、`core/tool_protocol.py` 已搬移实现；后续可继续拆 `get_all_tools` 聚合入口 |
 | P2 | `modules/researcher_module.py` | 已拆出 `modules/researcher_trace.py`、`modules/researcher_loop.py`、`modules/researcher_planning.py`、`modules/researcher_tools.py`、`modules/researcher_review.py`、`modules/researcher_compression.py`；后续继续拆 researcher/review 节点内部 prompt 和模型调用编排 |
 | P2 | 旧 `deep_researcher.py` | 已拆出 `pipeline/brief.py`, `pipeline/findings.py`, `pipeline/delivery.py`, `pipeline/final_report.py`；兼容入口已删除，`core/graph.py` 是唯一主流程编排入口 |
-| P3 | `modules/evidence_module.py` | 已抽出 `evidence/coverage.py`, `evidence/facts.py`, `evidence/clusters.py`, `evidence/synthesis.py`, `evidence/extraction.py`, `evidence/fact_extraction.py`, `evidence/source_registry.py`, `evidence/reduce_payloads.py`, `evidence/fast_synthesis.py`, `evidence/reduce_orchestration.py`；后续继续拆 fact scoring / reduce 主路径 / 状态更新 |
+| P3 | `modules/evidence_module.py` | 已抽出 `evidence/coverage.py`, `evidence/facts.py`, `evidence/clusters.py`, `evidence/synthesis.py`, `evidence/extraction.py`, `evidence/fact_extraction.py`, `evidence/source_registry.py`, `evidence/reduce_payloads.py`, `evidence/fast_synthesis.py`, `evidence/reduce_orchestration.py`, `evidence/scoring.py`, `evidence/reduce_runner.py`, `evidence/state_updates.py`, `evidence/model_setup.py`, `evidence/chunk_planning.py`；后续优先转向 `pipeline/final_report.py` 或 `modules/researcher_module.py` |
 
 ## 改文件时的安全边界
 

@@ -52,6 +52,8 @@ def test_findings_node_lives_in_pipeline_findings_module() -> None:
 
 
 def test_final_report_node_lives_in_pipeline_final_report_module() -> None:
+    import asyncio
+
     from pipeline import final_report, final_report_planning
 
     assert (
@@ -60,6 +62,99 @@ def test_final_report_node_lives_in_pipeline_final_report_module() -> None:
     )
     assert final_report.build_report_blueprint is final_report_planning.build_report_blueprint
     assert final_report.final_report_generation.__module__ == "pipeline.final_report"
+    assert final_report.asyncio is asyncio
+
+
+def test_final_report_orchestration_helpers_live_in_orchestration_module() -> None:
+    from pipeline import final_report, final_report_orchestration
+
+    assert (
+        final_report_orchestration.generate_parallel_report_from_contract.__module__
+        == "pipeline.final_report_orchestration"
+    )
+    assert (
+        final_report.generate_parallel_report_from_contract
+        is final_report_orchestration.generate_parallel_report_from_contract
+    )
+
+
+def test_final_report_repair_helpers_live_in_repair_module() -> None:
+    from pipeline import final_report, final_report_repair
+
+    assert (
+        final_report_repair.parse_section_supplements.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert (
+        final_report_repair.build_section_budget_repair_prompt.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert (
+        final_report_repair.build_incremental_expansion_prompt.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert (
+        final_report_repair.apply_section_supplements_to_report_body.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert (
+        final_report_repair.build_global_length_repair_prompt.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert (
+        final_report_repair.should_accept_length_repair.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert (
+        final_report_repair.prepare_length_repair_output.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert (
+        final_report_repair.prepare_single_repair_output.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert final_report.parse_section_supplements is final_report_repair.parse_section_supplements
+    assert (
+        final_report.build_section_budget_repair_prompt
+        is final_report_repair.build_section_budget_repair_prompt
+    )
+    assert (
+        final_report.build_incremental_expansion_prompt
+        is final_report_repair.build_incremental_expansion_prompt
+    )
+    assert (
+        final_report.apply_section_supplements_to_report_body
+        is final_report_repair.apply_section_supplements_to_report_body
+    )
+    assert (
+        final_report.build_global_length_repair_prompt
+        is final_report_repair.build_global_length_repair_prompt
+    )
+    assert (
+        final_report.should_accept_length_repair
+        is final_report_repair.should_accept_length_repair
+    )
+    assert (
+        final_report.prepare_length_repair_output
+        is final_report_repair.prepare_length_repair_output
+    )
+    assert (
+        final_report.prepare_single_repair_output
+        is final_report_repair.prepare_single_repair_output
+    )
+
+
+def test_final_report_finalization_helpers_live_in_finalization_module() -> None:
+    from pipeline import final_report, final_report_finalization
+
+    assert (
+        final_report_finalization.finalize_report_for_verification.__module__
+        == "pipeline.final_report_finalization"
+    )
+    assert (
+        final_report.finalize_report_for_verification
+        is final_report_finalization.finalize_report_for_verification
+    )
 
 
 def test_final_report_budget_helpers_live_in_budget_module() -> None:
@@ -95,11 +190,19 @@ def test_final_report_text_helpers_live_in_text_module() -> None:
 def test_final_report_source_helpers_live_in_sources_module() -> None:
     from pipeline import final_report, final_report_sources
 
+    assert (
+        final_report_sources.prepare_final_report_source_context.__module__
+        == "pipeline.final_report_sources"
+    )
     assert final_report_sources.build_citation_registry.__module__ == "pipeline.final_report_sources"
     assert final_report_sources.clean_source_registry.__module__ == "pipeline.final_report_sources"
     assert final_report_sources.rank_source_registry.__module__ == "pipeline.final_report_sources"
     assert final_report_sources.finalize_report_citations.__module__ == "pipeline.final_report_sources"
     assert final_report_sources.align_evidence_digest_citations.__module__ == "pipeline.final_report_sources"
+    assert (
+        final_report.prepare_final_report_source_context
+        is final_report_sources.prepare_final_report_source_context
+    )
     assert final_report.build_citation_registry is final_report_sources.build_citation_registry
     assert final_report.clean_source_registry is final_report_sources.clean_source_registry
     assert final_report.rank_source_registry is final_report_sources.rank_source_registry
@@ -205,10 +308,18 @@ def test_final_report_section_helpers_live_in_sections_module() -> None:
     assert final_report_sections.section_minimum_citations.__module__ == "pipeline.final_report_sections"
     assert final_report_sections.clean_heading_text.__module__ == "pipeline.final_report_sections"
     assert final_report_sections.build_section_fallback_body.__module__ == "pipeline.final_report_sections"
+    assert (
+        final_report_sections.resolve_section_attempt_plan.__module__
+        == "pipeline.final_report_sections"
+    )
     assert final_report.format_section_list is final_report_sections.format_section_list
     assert final_report.section_minimum_citations is final_report_sections.section_minimum_citations
     assert final_report.clean_heading_text is final_report_sections.clean_heading_text
     assert final_report.build_section_fallback_body is final_report_sections.build_section_fallback_body
+    assert (
+        final_report.resolve_section_attempt_plan
+        is final_report_sections.resolve_section_attempt_plan
+    )
 
 
 def test_final_report_prompting_helpers_live_in_prompting_module() -> None:
@@ -223,6 +334,10 @@ def test_final_report_prompting_helpers_live_in_prompting_module() -> None:
         == "pipeline.final_report_prompting"
     )
     assert (
+        final_report_prompting.build_section_generation_prompt.__module__
+        == "pipeline.final_report_prompting"
+    )
+    assert (
         final_report_prompting.truncate_findings_preserving_sources.__module__
         == "pipeline.final_report_prompting"
     )
@@ -233,6 +348,10 @@ def test_final_report_prompting_helpers_live_in_prompting_module() -> None:
     assert (
         final_report.build_section_expansion_context
         is final_report_prompting.build_section_expansion_context
+    )
+    assert (
+        final_report.build_section_generation_prompt
+        is final_report_prompting.build_section_generation_prompt
     )
     assert (
         final_report.truncate_findings_preserving_sources
@@ -292,14 +411,27 @@ def test_final_report_evidence_pack_helpers_live_in_evidence_pack_module() -> No
 
 def test_final_report_section_enrichment_helpers_live_in_enrichment_module() -> None:
     from pipeline import final_report, final_report_section_enrichment
+    from report import citations
 
+    assert (
+        final_report_section_enrichment.ground_section_body_with_evidence.__module__
+        == "pipeline.final_report_section_enrichment"
+    )
     assert (
         final_report_section_enrichment.enrich_section_body_with_local_citations.__module__
         == "pipeline.final_report_section_enrichment"
     )
     assert (
+        final_report.ground_section_body_with_evidence
+        is final_report_section_enrichment.ground_section_body_with_evidence
+    )
+    assert (
         final_report.enrich_section_body_with_local_citations
         is final_report_section_enrichment.enrich_section_body_with_local_citations
+    )
+    assert (
+        final_report.strip_unsupported_numeric_references
+        is citations.strip_unsupported_numeric_references
     )
 
 

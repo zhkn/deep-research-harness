@@ -109,11 +109,11 @@ uv run python scripts/quality_runner.py tests
 
 | 文件 | 大致行数 | 问题 |
 | --- | ---: | --- |
-| `pipeline/final_report.py` | 约 2120 | 最终报告节点仍偏大；planning、budget、prompting、prompt fields、text、sections、sources、section packet、evidence pack、section enrichment、fallback、persistence、guardrails、coverage grounding、章节引用补齐、verification、writer helper 已下沉到 `pipeline/final_report_*.py` |
+| `pipeline/final_report.py` | 约 1710 | 最终报告节点仍偏大；planning、budget、prompting、section generation prompting、prompt fields、text、sections、section attempt planning、sources、source context、section packet、evidence pack、section body grounding/enrichment、fallback、persistence、guardrails、coverage grounding、章节引用补齐、verification、writer helper、parallel orchestration、repair prompt、repair parsing、repair application、single repair normalization、length repair normalization、length repair decision、finalization 已下沉到 `pipeline/final_report_*.py` |
 | `core/utils.py` | 约 360 | 旧兼容聚合入口；token、shared helper、模型调用、搜索工具、MCP、工具协议已下沉到 `core/token_utils.py`、`core/shared_utils.py`、`core/model_clients.py`、`core/search_clients.py`、`core/mcp_clients.py`、`core/tool_protocol.py` |
 | `modules/researcher_module.py` | 约 1290 | 研究员主循环仍偏大；trace、loop helper、topic planning、工具过滤/执行、review helper、compression 已下沉到 `modules/researcher_trace.py`、`modules/researcher_loop.py`、`modules/researcher_planning.py`、`modules/researcher_tools.py`、`modules/researcher_review.py`、`modules/researcher_compression.py` |
 | `report/generation_utils.py` | 约 70 | 兼容聚合层；真实实现已下沉到 `report/contract.py`、`report/citations.py`、`report/sections.py`、`report/verification.py`、`report/rendering.py` |
-| `modules/evidence_module.py` | 约 530 | 证据综合主节点仍保留模型装配、chunk 调度、fact scoring、reduce 主路径和状态更新；覆盖率/来源统计、事实评分/筛选、启发式 coverage、证据摘要/分批、fact extraction 纯 helper、fact extraction LLM 编排、source registry、reduce payload、fast synthesis 和 reduce/coverage orchestration helper 已下沉到 `evidence/coverage.py`、`evidence/facts.py`、`evidence/clusters.py`、`evidence/synthesis.py`、`evidence/extraction.py`、`evidence/fact_extraction.py`、`evidence/source_registry.py`、`evidence/reduce_payloads.py`、`evidence/fast_synthesis.py`、`evidence/reduce_orchestration.py` |
+| `modules/evidence_module.py` | 约 330 | 证据综合主节点保留状态读取、事实抽取循环和最终 Command 拼装；覆盖率/来源统计、事实评分/筛选、启发式 coverage、证据摘要/分批、fact extraction 纯 helper、fact extraction LLM 编排、source registry、reduce payload、fast synthesis、reduce/coverage orchestration、scoring/digest、reduce/fast fallback 主路径、状态摘要更新、模型装配和 chunk 调度已下沉到 `evidence/coverage.py`、`evidence/facts.py`、`evidence/clusters.py`、`evidence/synthesis.py`、`evidence/extraction.py`、`evidence/fact_extraction.py`、`evidence/source_registry.py`、`evidence/reduce_payloads.py`、`evidence/fast_synthesis.py`、`evidence/reduce_orchestration.py`、`evidence/scoring.py`、`evidence/reduce_runner.py`、`evidence/state_updates.py`、`evidence/model_setup.py`、`evidence/chunk_planning.py` |
 
 ## 近期整理原则
 
@@ -141,4 +141,4 @@ uv run python scripts/quality_runner.py tests
    API 层只负责请求响应，`harness/` 继续负责领域逻辑。
 
 6. 继续拆 `pipeline/final_report.py`
-   当前已完成从旧 `deep_researcher.py` 迁出，并已抽出 planning / budget / prompting / prompt fields / text / sections / sources / section packet / evidence pack / section enrichment / fallback / persistence / guardrails / coverage grounding / 章节引用补齐 / verification / writer helper；下一步继续拆写作 orchestration。
+   当前已完成从旧 `deep_researcher.py` 迁出，并已抽出 planning / budget / prompting / section generation prompting / prompt fields / text / sections / section attempt planning / sources / source context / section packet / evidence pack / section body grounding-enrichment / fallback / persistence / guardrails / coverage grounding / 章节引用补齐 / verification / writer helper / parallel orchestration / repair prompt / repair parsing / repair application / single repair normalization / length repair normalization / length repair decision / finalization；下一步继续拆定稿 repair / expansion 模型调用编排。

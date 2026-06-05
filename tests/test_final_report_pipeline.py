@@ -1,9 +1,25 @@
 """Tests for the internal plan/verify stages of final report generation."""
 
+import pytest
+
 from report_generation_utils import (
     build_report_plan,
     build_report_verification_result,
     identify_underfilled_report_sections,
+)
+from pipeline.final_report_sections import resolve_section_attempt_plan
+from pipeline.final_report_prompting import build_section_generation_prompt
+from pipeline.final_report_orchestration import generate_parallel_report_from_contract
+from pipeline.final_report_finalization import finalize_report_for_verification
+from pipeline.final_report_repair import (
+    apply_section_supplements_to_report_body,
+    build_global_length_repair_prompt,
+    build_incremental_expansion_prompt,
+    build_section_budget_repair_prompt,
+    parse_section_supplements,
+    prepare_length_repair_output,
+    prepare_single_repair_output,
+    should_accept_length_repair,
 )
 
 
@@ -162,3 +178,377 @@ def test_identify_underfilled_report_sections_returns_only_materially_short_sect
     assert underfilled[0]["title"] == "1. 执行摘要"
     assert underfilled[0]["anchor"] == "section-2"
     assert underfilled[0]["shortfall_chars"] >= 300
+
+
+def test_resolve_section_attempt_plan_prefers_compact_contract_limits() -> None:
+    plan = resolve_section_attempt_plan(
+        section={
+            "title": "2. 风险与不确定性",
+            "write_mode": "parallel",
+        },
+        active_contract={
+            "compact_answer": True,
+            "section_min_chars": 360,
+            "section_max_attempts": 2,
+        },
+        compact_answer=True,
+        default_section_min_chars=900,
+        default_max_attempts=3,
+    )
+
+    assert plan == {
+        "section_title": "2. 风险与不确定性",
+        "write_mode": "parallel",
+        "section_min_chars": 360,
+        "attempt_levels": ["normal", "compact"],
+    }
+
+
+def test_resolve_section_attempt_plan_respects_section_min_chars_floor() -> None:
+    plan = resolve_section_attempt_plan(
+        section={
+            "title": "",
+            "min_chars": 80,
+        },
+        active_contract={},
+        compact_answer=False,
+        default_section_min_chars=0,
+        default_max_attempts=0,
+    )
+
+    assert plan["section_title"] == "unknown_section"
+    assert plan["write_mode"] == "parallel"
+    assert plan["section_min_chars"] == 120
+    assert plan["attempt_levels"] == ["normal"]
+
+
+def test_build_section_generation_prompt_builds_parallel_context() -> None:
+    prompt = build_section_generation_prompt(
+        section={
+            "title": "2. 竞争格局",
+            "purpose": "比较主要玩家",
+            "target_chars": 1200,
+            "write_mode": "parallel",
+            "must_cover": ["Toyota", "QuantumScape"],
+        },
+        report_title="固态电池研究报告",
+        contract_sections=[
+            {"title": "1. 执行摘要", "write_mode": "summary"},
+            {"title": "2. 竞争格局", "write_mode": "parallel"},
+            {"title": "3. 结论", "write_mode": "conclusion"},
+        ],
+        completed_body="已完成正文不应进入 parallel prompt",
+        compact=False,
+        degrade_level="compact",
+        local_evidence_pack="- Toyota 已披露量产节点[1]",
+        reference_context="[1] Toyota - https://example.com/toyota",
+        structured_findings_excerpt="结构化发现",
+        structured_findings_guardrails="禁止无证据扩写",
+        model_name="gpt-4o-mini",
+        date="2026-06-04",
+    )
+
+    assert "2. 竞争格局" in prompt
+    assert "1. 执行摘要" in prompt
+    assert "3. 结论" in prompt
+    assert "Toyota 已披露量产节点[1]" in prompt
+    assert "已完成正文不应进入 parallel prompt" not in prompt
+    assert "压缩" in prompt or "compact" in prompt.lower()
+
+
+def test_build_section_generation_prompt_builds_serial_context() -> None:
+    prompt = build_section_generation_prompt(
+        section={
+            "title": "1. 执行摘要",
+            "purpose": "收束关键结论",
+            "target_chars": 900,
+            "write_mode": "summary",
+        },
+        report_title="固态电池研究报告",
+        contract_sections=[
+            {"title": "1. 执行摘要", "write_mode": "summary"},
+            {"title": "2. 竞争格局", "write_mode": "parallel"},
+        ],
+        completed_body="## 2. 竞争格局\n\n主体章节已完成[1]。",
+        compact=True,
+        degrade_level="normal",
+        local_evidence_pack="",
+        reference_context="[1] Example - https://example.com",
+        structured_findings_excerpt="结构化发现",
+        structured_findings_guardrails="禁止无证据扩写",
+        model_name="gpt-4o-mini",
+        date="2026-06-04",
+    )
+
+    assert "1. 执行摘要" in prompt
+    assert "主体章节已完成[1]" in prompt
+    assert "暂无专属章节证据包" in prompt
+
+
+def test_parse_section_supplements_filters_ids_urls_and_cleans_body() -> None:
+    supplements = parse_section_supplements(
+        """
+<SUPPLEMENTS>
+<SUPPLEMENT id="section-2">
+### 补充分析
+第一段正文[1]。
+</SUPPLEMENT>
+<SUPPLEMENT id="section-3">
+包含 URL https://example.com/not-allowed
+</SUPPLEMENT>
+<SUPPLEMENT id="section-9">
+不在允许列表。
+</SUPPLEMENT>
+</SUPPLEMENTS>
+""",
+        allowed_ids={"section-2", "section-3"},
+    )
+
+    assert supplements == {"section-2": "第一段正文[1]。"}
+
+
+def test_apply_section_supplements_to_report_body_inserts_and_restores_sources() -> None:
+    result = apply_section_supplements_to_report_body(
+        current_body=(
+            '# 固态电池研究报告 <a id="section-1"></a>\n\n'
+            '## 1. 执行摘要 <a id="section-2"></a>\n\n'
+            '当前摘要[1]。'
+        ),
+        supplement_text="""
+<SUPPLEMENTS>
+<SUPPLEMENT id="section-2">
+补写正文继续解释证据边界[1]。
+</SUPPLEMENT>
+</SUPPLEMENTS>
+""",
+        allowed_ids={"section-2"},
+        reference_lines=["[1] Example - https://example.com"],
+    )
+
+    assert result["supplements"] == {"section-2": "补写正文继续解释证据边界[1]。"}
+    assert "补写正文继续解释证据边界[1]" in result["report_content"]
+    assert "## 参考资料" in result["report_content"]
+    assert "[1] Example - https://example.com" in result["report_content"]
+
+
+def test_apply_section_supplements_to_report_body_keeps_body_without_valid_supplements() -> None:
+    current_body = "## 1. 执行摘要 <a id=\"section-2\"></a>\n\n当前摘要[1]。"
+
+    result = apply_section_supplements_to_report_body(
+        current_body=current_body,
+        supplement_text='<SUPPLEMENT id="section-9">无效章节。</SUPPLEMENT>',
+        allowed_ids={"section-2"},
+        reference_lines=["[1] Example - https://example.com"],
+    )
+
+    assert result == {"report_content": current_body, "supplements": {}}
+
+
+def test_build_global_length_repair_prompt_preserves_rewrite_constraints() -> None:
+    prompt = build_global_length_repair_prompt(
+        final_report_content="# 固态电池研究报告\n\n正文偏短[1]。",
+        target_min_chars=3200,
+        section_evidence_packs_text="- 证据包[1]",
+        structured_findings_guardrails="禁止新增精确数字",
+        reference_list="[1] Example - https://example.com",
+        model_name="gpt-4o-mini",
+    )
+
+    assert "不少于 3200 字符" in prompt
+    assert "保留现有一级标题与二级章节结构" in prompt
+    assert "禁止新增任何 URL" in prompt
+    assert "证据包[1]" in prompt
+    assert "禁止新增精确数字" in prompt
+    assert "[1] Example" in prompt
+
+
+def test_should_accept_length_repair_requires_longer_body() -> None:
+    assert should_accept_length_repair(
+        repaired_body="更长的正文内容[1]。" * 10,
+        current_body="短正文[1]。",
+    ) is True
+    assert should_accept_length_repair(
+        repaired_body="短正文[1]。",
+        current_body="更长的正文内容[1]。" * 10,
+    ) is False
+
+
+def test_prepare_length_repair_output_formats_sources_and_accepts_longer_body() -> None:
+    result = prepare_length_repair_output(
+        repaired_report_text="# 固态电池研究报告\n\n" + ("更完整正文[1]。" * 12),
+        reference_lines=["[1] Example - https://example.com"],
+        current_body="短正文[1]。",
+    )
+
+    assert result["accepted"] is True
+    assert "## 参考资料" in result["report_content"]
+    assert "[1] Example - https://example.com" in result["report_content"]
+    assert len(result["body"]) > len("短正文[1]。")
+
+
+def test_prepare_length_repair_output_rejects_shorter_body() -> None:
+    result = prepare_length_repair_output(
+        repaired_report_text="# 固态电池研究报告\n\n短正文[1]。",
+        reference_lines=["[1] Example - https://example.com"],
+        current_body="更完整正文[1]。" * 12,
+    )
+
+    assert result["accepted"] is False
+    assert "## 参考资料" in result["report_content"]
+
+
+def test_prepare_single_repair_output_formats_and_reports_change() -> None:
+    result = prepare_single_repair_output(
+        final_report_content="# 固态电池研究报告\n\n正文[1]。",
+        reference_lines=["[1] Example - https://example.com"],
+    )
+
+    assert result["changed"] is True
+    assert "## 参考资料" in result["report_content"]
+    assert "[1] Example - https://example.com" in result["report_content"]
+
+
+def test_prepare_single_repair_output_reports_unchanged_when_already_normalized() -> None:
+    final_report_content = (
+        "# 固态电池研究报告\n\n"
+        "## 1. 执行摘要\n\n"
+        "正文。\n"
+    )
+
+    result = prepare_single_repair_output(
+        final_report_content=final_report_content,
+        reference_lines=[],
+    )
+
+    assert result["changed"] is False
+    assert result["report_content"] == final_report_content
+
+
+def test_finalize_report_for_verification_cleans_refs_and_returns_metrics() -> None:
+    result = finalize_report_for_verification(
+        final_report_content=(
+            "# 固态电池研究报告\n\n"
+            "## 1. 执行摘要\n\n"
+            "正文保留有效引用[1]，并清除越界引用[99]。"
+        ),
+        reference_lines=["[1] Example - https://example.com"],
+        allowed_report_context="正文保留有效引用 Example",
+    )
+
+    assert "[99]" not in result["report_content"]
+    assert "## 参考资料" in result["report_content"]
+    assert "[1] Example - https://example.com" in result["report_content"]
+    assert result["invalid_numeric_ref_count"] == 1
+    assert result["final_reference_count"] == 1
+    assert result["sources_section_line_count"] == 1
+
+
+def test_build_section_budget_repair_prompt_returns_prompt_and_allowed_ids() -> None:
+    prompt, allowed_ids = build_section_budget_repair_prompt(
+        current_body="## 1. 执行摘要\n\n当前正文[1]。",
+        underfilled_sections=[
+            {
+                "anchor": "section-2",
+                "title": "1. 执行摘要",
+                "body_chars": 120,
+                "target_chars": 900,
+                "shortfall_chars": 780,
+            }
+        ],
+        rendered_sections=[
+            {
+                "anchor": "section-2",
+                "title": "1. 执行摘要",
+                "body": "当前正文[1]。",
+            }
+        ],
+        section_evidence_packs_text="- 核心证据[1]",
+        structured_findings_guardrails="禁止新增无证据数字",
+        reference_list="[1] Example - https://example.com",
+        model_name="gpt-4o-mini",
+    )
+
+    assert allowed_ids == {"section-2"}
+    assert "最终报告章节预算修复" not in prompt
+    assert "section-2 | 1. 执行摘要" in prompt
+    assert '<SECTION id="section-2">' in prompt
+    assert "核心证据[1]" in prompt
+    assert "禁止新增无证据数字" in prompt
+    assert "[1] Example" in prompt
+
+
+def test_build_incremental_expansion_prompt_returns_prompt_and_allowed_ids() -> None:
+    prompt, allowed_ids = build_incremental_expansion_prompt(
+        current_body=(
+            '# 固态电池研究报告 <a id="section-1"></a>\n\n'
+            '## 1. 执行摘要 <a id="section-2"></a>\n\n'
+            '当前摘要[1]。\n\n'
+            '## 2. 风险 <a id="section-3"></a>\n\n'
+            '当前风险[1]。'
+        ),
+        target_min_chars=2400,
+        section_evidence_packs_text="- 风险证据[1]",
+        structured_findings_guardrails="禁止新增 URL",
+        reference_list="[1] Example - https://example.com",
+        model_name="gpt-4o-mini",
+    )
+
+    assert allowed_ids == {"section-2", "section-3"}
+    assert "不少于 2400 字符" in prompt
+    assert "section-2" in prompt
+    assert "当前摘要[1]" in prompt
+    assert "风险证据[1]" in prompt
+    assert "禁止新增 URL" in prompt
+
+
+@pytest.mark.asyncio
+async def test_generate_parallel_report_from_contract_fills_failed_middle_section() -> None:
+    contract = {
+        "title": "固态电池研究报告",
+        "sections": [
+            {"title": "1. 执行摘要", "write_mode": "summary"},
+            {"title": "2. 竞争格局", "write_mode": "parallel"},
+            {"title": "3. 风险", "write_mode": "parallel"},
+            {"title": "4. 结论", "write_mode": "conclusion"},
+        ],
+    }
+
+    async def section_writer(
+        section: dict[str, object],
+        report_title: str,
+        contract_sections: list[dict[str, object]],
+    ) -> str:
+        if section["title"] == "3. 风险":
+            raise RuntimeError("model failed")
+        return f"{report_title} - {section['title']} 正文[1]。"
+
+    async def terminal_writer(
+        section: dict[str, object],
+        report_title: str,
+        contract_sections: list[dict[str, object]],
+        completed_body: str,
+        rendered_middle_sections: list[dict[str, str]],
+    ) -> str:
+        assert "2. 竞争格局" in completed_body
+        assert "3. 风险" in completed_body
+        return f"{section['title']} terminal based on {len(rendered_middle_sections)} middle sections[1]。"
+
+    def fallback_builder(section: dict[str, object], report_title: str) -> str:
+        return f"{report_title} - {section['title']} fallback[1]。"
+
+    report = await generate_parallel_report_from_contract(
+        contract=contract,
+        section_writer=section_writer,
+        terminal_section_writer=terminal_writer,
+        middle_section_fallback=fallback_builder,
+        section_concurrency=2,
+    )
+
+    assert report is not None
+    assert "# 固态电池研究报告" in report
+    assert "2. 竞争格局 正文" in report
+    assert "3. 风险 fallback" in report
+    assert "1. 执行摘要 terminal based on 2 middle sections" in report
+    assert report.index("1. 执行摘要") < report.index("2. 竞争格局")
+    assert report.index("2. 竞争格局") < report.index("3. 风险")
+    assert report.index("3. 风险") < report.index("4. 结论")

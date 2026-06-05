@@ -3,18 +3,132 @@
 最终报告生成的来源清理与引用编号辅助函数。
 """
 
+import logging
 import re
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 from modules.evidence_module import normalize_source_url
 from pipeline.final_report_text import contains_chinese, split_sources_section
 from report.citations import (
+    build_reference_topic_hints,
     extract_reference_numbers_from_text,
     extract_source_aliases,
     score_reference_relevance,
     should_keep_reference_entry,
 )
+from researcher_loop_utils import extract_urls_from_text
+
+
+def prepare_final_report_source_context(
+    *,
+    research_brief: str,
+    evidence_facts: list[dict],
+    evidence_clusters: list[dict],
+    source_registry: list[dict],
+    raw_notes: list[str],
+    notes: list[str],
+    evidence_digest: str,
+    evidence_summary: str,
+    structured_findings_text: str,
+    allow_internal: bool,
+    logger: logging.Logger | None = None,
+) -> dict[str, Any]:
+    """Prepare source registry, citation map, and source usage context.
+
+    准备最终报告的来源注册表、引用编号和来源使用上下文。
+    """
+
+    source_fact_counts: dict[str, int] = {}
+    source_contexts: dict[str, list[str]] = {}
+    for fact in evidence_facts:
+        source_value = str(fact.get("source", "") or "").strip()
+        if not source_value:
+            continue
+        claim_context = " ".join(
+            part
+            for part in [
+                str(fact.get("entity", "") or "").strip(),
+                str(fact.get("claim", "") or "").strip(),
+                str(fact.get("time", "") or "").strip(),
+            ]
+            if part
+        ).strip()
+        aliases = extract_source_aliases(source_value)
+        if not aliases:
+            continue
+        for alias in aliases:
+            source_fact_counts[alias] = source_fact_counts.get(alias, 0) + 1
+            if claim_context:
+                source_contexts.setdefault(alias, []).append(claim_context)
+
+    topic_hints = build_reference_topic_hints(
+        str(research_brief or ""),
+        evidence_facts,
+        evidence_clusters,
+    )
+    active_source_registry = list(source_registry or [])
+    if not active_source_registry:
+        recovered_registry: list[dict[str, str]] = []
+        recovered_seen: set[str] = set()
+        recovered_context = "\n".join(
+            [
+                str(research_brief or ""),
+                "\n".join(raw_notes or []),
+                "\n".join(notes or []),
+                evidence_digest or "",
+                evidence_summary or "",
+                structured_findings_text or "",
+            ]
+        )
+        for url in extract_urls_from_text(recovered_context):
+            normalized_url = normalize_source_url(url)
+            if not normalized_url or normalized_url in recovered_seen:
+                continue
+            recovered_seen.add(normalized_url)
+            recovered_registry.append(
+                {
+                    "label": urlparse(normalized_url).netloc or normalized_url,
+                    "url": normalized_url,
+                    "type": "web",
+                }
+            )
+            if len(recovered_registry) >= 24:
+                break
+        if recovered_registry:
+            if logger:
+                logger.info(
+                    "最终报告来源注册表回补: recovered=%d from raw_notes/notes context",
+                    len(recovered_registry),
+                )
+            active_source_registry = recovered_registry
+
+    active_source_registry = rank_source_registry(
+        clean_source_registry(
+            active_source_registry,
+            allow_internal,
+            topic_hints,
+            source_fact_counts,
+            source_contexts,
+        ),
+        source_fact_counts,
+        topic_hints,
+        source_contexts,
+    )
+    registry_map = {
+        item["url"]: item["label"] for item in active_source_registry if item.get("url")
+    }
+    reference_lines, citation_map = build_citation_registry(active_source_registry)
+    return {
+        "source_registry": active_source_registry,
+        "registry_map": registry_map,
+        "reference_lines": reference_lines,
+        "citation_map": citation_map,
+        "source_fact_counts": source_fact_counts,
+        "source_contexts": source_contexts,
+        "topic_hints": topic_hints,
+    }
+
 
 def build_citation_registry(
     registry: list[dict],
