@@ -94,6 +94,53 @@ def test_evidence_extraction_helpers_live_in_extraction_module() -> None:
     assert evidence_module.dedupe_facts is extraction.dedupe_facts
 
 
+def test_evidence_extraction_guard_helpers_live_in_guard_module() -> None:
+    from core import utils
+    from evidence import extraction_guards
+
+    assert (
+        extraction_guards.strip_source_registry_blocks.__module__
+        == "evidence.extraction_guards"
+    )
+    assert (
+        extraction_guards.sanitize_text_for_evidence_extraction.__module__
+        == "evidence.extraction_guards"
+    )
+    assert (
+        extraction_guards.compute_safe_evidence_chunk_tokens.__module__
+        == "evidence.extraction_guards"
+    )
+    assert (
+        extraction_guards.compute_safe_fact_limit.__module__
+        == "evidence.extraction_guards"
+    )
+    assert (
+        extraction_guards.compute_compact_fact_limit.__module__
+        == "evidence.extraction_guards"
+    )
+    assert (
+        extraction_guards.compute_fact_extraction_chunk_budget.__module__
+        == "evidence.extraction_guards"
+    )
+    assert (
+        extraction_guards.extract_partial_array_objects.__module__
+        == "evidence.extraction_guards"
+    )
+
+    assert (
+        utils.sanitize_text_for_evidence_extraction
+        is extraction_guards.sanitize_text_for_evidence_extraction
+    )
+    assert (
+        utils.compute_fact_extraction_chunk_budget
+        is extraction_guards.compute_fact_extraction_chunk_budget
+    )
+    assert (
+        utils.extract_partial_array_objects
+        is extraction_guards.extract_partial_array_objects
+    )
+
+
 def test_evidence_source_registry_helpers_live_in_source_registry_module() -> None:
     from evidence import source_registry
     from modules import evidence_module

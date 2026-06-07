@@ -113,6 +113,22 @@ def test_final_report_repair_helpers_live_in_repair_module() -> None:
         final_report_repair.prepare_single_repair_output.__module__
         == "pipeline.final_report_repair"
     )
+    assert (
+        final_report_repair.run_section_budget_repair.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert (
+        final_report_repair.run_incremental_expansion.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert (
+        final_report_repair.run_global_length_repair.__module__
+        == "pipeline.final_report_repair"
+    )
+    assert (
+        final_report_repair.run_monolithic_report_repair.__module__
+        == "pipeline.final_report_repair"
+    )
     assert final_report.parse_section_supplements is final_report_repair.parse_section_supplements
     assert (
         final_report.build_section_budget_repair_prompt
@@ -141,6 +157,22 @@ def test_final_report_repair_helpers_live_in_repair_module() -> None:
     assert (
         final_report.prepare_single_repair_output
         is final_report_repair.prepare_single_repair_output
+    )
+    assert (
+        final_report.run_section_budget_repair
+        is final_report_repair.run_section_budget_repair
+    )
+    assert (
+        final_report.run_incremental_expansion
+        is final_report_repair.run_incremental_expansion
+    )
+    assert (
+        final_report.run_global_length_repair
+        is final_report_repair.run_global_length_repair
+    )
+    assert (
+        final_report.run_monolithic_report_repair
+        is final_report_repair.run_monolithic_report_repair
     )
 
 
@@ -283,6 +315,10 @@ def test_final_report_verification_helpers_live_in_verification_module() -> None
         final_report_verification.effective_minimum_body_chars.__module__
         == "pipeline.final_report_verification"
     )
+    assert (
+        final_report_verification.run_report_verification_repairs.__module__
+        == "pipeline.final_report_verification"
+    )
     assert final_report.verify_report_output is final_report_verification.verify_report_output
     assert (
         final_report.verify_current_report_output
@@ -291,6 +327,10 @@ def test_final_report_verification_helpers_live_in_verification_module() -> None
     assert (
         final_report.effective_minimum_body_chars
         is final_report_verification.effective_minimum_body_chars
+    )
+    assert (
+        final_report.run_report_verification_repairs
+        is final_report_verification.run_report_verification_repairs
     )
 
 
@@ -439,6 +479,10 @@ def test_final_report_fallback_helpers_live_in_fallback_module() -> None:
     from pipeline import final_report, final_report_fallback
 
     assert (
+        final_report_fallback.prepare_fallback_report_output.__module__
+        == "pipeline.final_report_fallback"
+    )
+    assert (
         final_report_fallback.build_heuristic_terminal_section.__module__
         == "pipeline.final_report_fallback"
     )
@@ -461,6 +505,10 @@ def test_final_report_fallback_helpers_live_in_fallback_module() -> None:
     assert (
         final_report.build_deterministic_report
         is final_report_fallback.build_deterministic_report
+    )
+    assert (
+        final_report.prepare_fallback_report_output
+        is final_report_fallback.prepare_fallback_report_output
     )
 
 

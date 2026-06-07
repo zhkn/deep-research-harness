@@ -18,7 +18,8 @@
 | `api/research_routes.py` | 研究任务提交、后台任务、webhook | `/api/v1/research` |
 | `api/harness_routes.py` | Harness run/eval/proposal API | `/api/v1/harness/*` |
 | `api/task_routes.py` | 研究任务 registry/report 查询 | `/api/v1/tasks/*` |
-| `main_fastapi.py` | FastAPI app 装配、graph 编译、root/health/studio | 保留为启动入口 |
+| `api/service_routes.py` | root、health、Studio index 和静态资源挂载 | `/`, `/health`, `/studio` |
+| `main_fastapi.py` | FastAPI app 装配和 graph 编译 | 保留为启动入口 |
 | `core/task_artifacts.py` | 任务 registry、report、state、summary 等产物读写 | API 和后台任务共享 |
 | `core/local_runtime_defaults.py` | 本地运行时默认环境变量 | CLI / FastAPI 启动前加载 |
 
@@ -30,9 +31,10 @@
 | `core/configuration.py` | 模型、搜索、证据、报告、预算、输出目录等配置 | 不传配置时默认值从这里来 |
 | `core/context_manager.py` | 上下文压缩和消息预算管理 | 研究员和报告生成会间接依赖 |
 | `core/model_clients.py` | 模型调用、模型元数据、API key 选择 | 已承载真实实现，`core/utils.py` 保留兼容导入 |
-| `core/search_clients.py` | Tavily/JDCloud 搜索、URL 校验、网页摘要、search tool 选择 | 已承载真实搜索实现；`get_all_tools` 仍在 `core/utils.py` 聚合 MCP 和反思工具 |
+| `core/search_clients.py` | Tavily/JDCloud 搜索、URL 校验、网页摘要、search tool 选择 | 已承载真实搜索实现 |
 | `core/mcp_clients.py` | MCP token exchange、认证包装、工具加载 | 已承载真实实现，`core/utils.py` 保留兼容导入 |
 | `core/tool_protocol.py` | 工具调用文本解析、参数修复、think_tool、native websearch 标记判断 | 已承载真实实现，研究员/监督器直接依赖 |
+| `core/tool_registry.py` | `get_all_tools` 工具聚合入口 | 装配 ResearchComplete、think_tool、search 和 MCP 工具 |
 | `core/token_utils.py` | token 计数、截断和分块 | 已承载真实实现 |
 | `core/shared_utils.py` | 小型通用 helper | 已承载真实实现 |
 
@@ -60,14 +62,14 @@
 | `pipeline/final_report_section_packets.py` | section packet helpers | 章节 cluster packet 构建、排序和选择 |
 | `pipeline/final_report_evidence_pack.py` | local evidence pack helper | 章节本地 evidence pack 构建和 prompt 上下文包装 |
 | `pipeline/final_report_section_enrichment.py` | section body grounding/enrichment helper | 章节正文清洗、引用补齐和弱锚定 fallback |
-| `pipeline/final_report_fallback.py` | fallback helpers | 确定性报告构造、确定性报告 wrapper 和终端章节 fallback |
+| `pipeline/final_report_fallback.py` | fallback helpers | 确定性报告构造、确定性报告 wrapper、终端章节 fallback 和 fallback 输出定稿 |
 | `pipeline/final_report_persistence.py` | `save_final_report_locally` | 最终报告本地落盘 |
 | `pipeline/final_report_guardrails.py` | `build_structured_findings_guardrails` | 结构化发现 guardrails |
 | `pipeline/final_report_grounding.py` | `ensure_sources_in_report` / `compute_coverage` / `measure_report_grounding` / `apply_report_grounding` / `build_cluster_grounding_supplements` / `build_section_reference_supplements` | 来源覆盖、证据锚定度量、coverage grounding 补齐和章节引用补齐 |
-| `pipeline/final_report_verification.py` | `verify_report_output` / `verify_current_report_output` | 报告校验 payload、当前上下文 wrapper 和 rewrite 标记 |
+| `pipeline/final_report_verification.py` | `verify_report_output` / `verify_current_report_output` / `run_report_verification_repairs` | 报告校验 payload、当前上下文 wrapper、rewrite 标记和校验后修复编排 |
 | `pipeline/final_report_writer.py` | `call_report_writer` | 报告写作模型调用适配 |
 | `pipeline/final_report_orchestration.py` | `generate_parallel_report_from_contract` | 分章并行写作调度、章节失败 fallback 拼装 |
-| `pipeline/final_report_repair.py` | `build_section_budget_repair_prompt` / `build_incremental_expansion_prompt` / `build_global_length_repair_prompt` / `parse_section_supplements` / `apply_section_supplements_to_report_body` / `prepare_length_repair_output` / `prepare_single_repair_output` / `should_accept_length_repair` | 定稿补写/增量扩写/整稿长度修复 prompt 构造、章节补充解析过滤、正文回填、修复输出规范化和接受判断 |
+| `pipeline/final_report_repair.py` | `build_section_budget_repair_prompt` / `build_incremental_expansion_prompt` / `build_global_length_repair_prompt` / `run_section_budget_repair` / `run_incremental_expansion` / `run_global_length_repair` / `run_monolithic_report_repair` / `parse_section_supplements` / `apply_section_supplements_to_report_body` / `prepare_length_repair_output` / `prepare_single_repair_output` / `should_accept_length_repair` | 定稿补写/增量扩写/整稿长度修复/整稿证据修复 prompt 构造、模型调用编排、章节补充解析过滤、正文回填、修复输出规范化和接受判断 |
 | `pipeline/final_report_finalization.py` | `finalize_report_for_verification` | 定稿清洗、无效引用处理、参考资料补齐和引用统计 |
 | `modules/claim_grounding_module.py` | `claim_grounding_check` | 校验关键 claim 是否被 evidence 支撑 |
 
@@ -79,8 +81,11 @@
 | `modules/researcher_module.py` | 研究员子图装配和主循环节点 | 负责“怎么查、查到什么”的主控入口 |
 | `modules/researcher_loop.py` | context budget、raw notes、无工具调用重试、搜索观察 trace、工具输出截断 | 研究员 main loop helper 边界 |
 | `modules/researcher_planning.py` | 子问题计划、查询变体提示 | 研究员 topic planning 边界 |
+| `modules/researcher_prompting.py` | 主 prompt、completion gate、模型配置和工具绑定模型装配 | 研究员 prompt/model 装配边界 |
+| `modules/researcher_response.py` | 文本工具调用解析、LLM 抽取 fallback、invalid_tool_calls 恢复 | 研究员响应修复边界 |
+| `modules/researcher_routing.py` | 模型超时交给 review、no-tool-calls 重试/交给 review、ResearchComplete/最大迭代交给 review、修复预算耗尽交给 compression 的路由决策 | 研究员路由 helper 边界 |
 | `modules/researcher_tools.py` | 工具过滤、工具提示块、安全执行 | 研究员工具执行边界 |
-| `modules/researcher_review.py` | review schema、来源/维度/价值评分、失败路由 helper | 研究质量复查边界 |
+| `modules/researcher_review.py` | review schema、审查 prompt/上下文构造、模型配置、fallback 解析、来源/维度/价值评分、失败路由 helper | 研究质量复查边界 |
 | `modules/researcher_compression.py` | 压缩节点、局部 evidence 抽取、map-reduce 合并 | 研究结果交接边界 |
 | `modules/researcher_trace.py` | 研究员 trace 上下文、researcher/tool trace 输出、tool trace status | Harness trace 依赖 |
 | `researcher_loop_utils.py` | URL/域名抽取、低信号判断、搜索摘要、timeout handoff | 研究员循环的纯函数工具 |
@@ -106,10 +111,11 @@
 | `evidence/state_updates.py` | evidence execution summary 指标构造 | `modules/evidence_module.py` 保留兼容导入 |
 | `evidence/model_setup.py` | evidence fact/reduce 模型实例、token 限制、超时预算装配 | `modules/evidence_module.py` 保留兼容导入 |
 | `evidence/chunk_planning.py` | raw_notes/notes 选择、事实抽取分块和采样计划 | `modules/evidence_module.py` 保留兼容导入 |
+| `evidence/extraction_guards.py` | fact extraction 输入清洗、chunk/fact 预算和截断 JSON 数组恢复 | `core/utils.py` 保留兼容导入 |
 | `structured_findings_utils.py` | 结构化发现 packet、fallback findings、payload 合并 | final report 前的中间表达 |
-| `pipeline/final_report.py` | 最终报告节点编排 | 仍偏大，planning/budget/prompting/section generation prompting/prompt fields/text/sections/section attempt planning/sources/source context/section packet/evidence pack/section body grounding-enrichment/fallback/persistence/guardrails/coverage grounding/章节引用补齐/verification/writer helper/parallel orchestration/repair prompt/repair parsing/repair application/single repair normalization/length repair normalization/length repair decision/finalization 已拆到 `pipeline/final_report_*.py` |
+| `pipeline/final_report.py` | 最终报告节点编排 | 仍偏大，planning/budget/prompting/section generation prompting/prompt fields/text/sections/section attempt planning/sources/source context/section packet/evidence pack/section body grounding-enrichment/fallback/fallback output/persistence/guardrails/coverage grounding/章节引用补齐/verification/verification repair orchestration/writer helper/parallel orchestration/monolithic repair decision/monolithic repair orchestration/repair prompt/repair parsing/repair application/repair-expansion orchestration/single repair normalization/length repair normalization/length repair decision/finalization 已拆到 `pipeline/final_report_*.py` / `report/contract.py` |
 | `report/generation_utils.py` | 报告兼容聚合层 | 旧根文件 `report_generation_utils.py` 只做兼容导入 |
-| `report/contract.py` | 报告合同 helper | 已承载真实实现 |
+| `report/contract.py` | 报告合同、交付模式、monolithic repair 判定 helper | 已承载真实实现 |
 | `report/citations.py` | 引用和 reference helper | 已承载真实实现 |
 | `report/sections.py` | 章节和 fallback section helper | 已承载真实实现 |
 | `report/verification.py` | 报告校验 helper | 已承载真实实现 |
@@ -158,12 +164,12 @@
 
 | 优先级 | 文件 | 建议拆分方向 |
 | --- | --- | --- |
-| P0 | `main_fastapi.py` | 已拆出 `api/schemas.py`, `api/research_routes.py`, `api/harness_routes.py`, `api/task_routes.py`；后续可拆 root/studio |
+| P0 | `main_fastapi.py` | 已拆出 `api/schemas.py`, `api/research_routes.py`, `api/harness_routes.py`, `api/task_routes.py`, `api/service_routes.py`；保留启动装配和 graph 编译 |
 | P1 | `report/generation_utils.py` | 已拆完真实实现，保留兼容聚合层 |
-| P1 | `core/utils.py` | `core/token_utils.py`、`core/shared_utils.py`、`core/model_clients.py`、`core/search_clients.py`、`core/mcp_clients.py`、`core/tool_protocol.py` 已搬移实现；后续可继续拆 `get_all_tools` 聚合入口 |
-| P2 | `modules/researcher_module.py` | 已拆出 `modules/researcher_trace.py`、`modules/researcher_loop.py`、`modules/researcher_planning.py`、`modules/researcher_tools.py`、`modules/researcher_review.py`、`modules/researcher_compression.py`；后续继续拆 researcher/review 节点内部 prompt 和模型调用编排 |
+| P1 | `core/utils.py` | `core/token_utils.py`、`core/shared_utils.py`、`core/model_clients.py`、`core/search_clients.py`、`core/mcp_clients.py`、`core/tool_protocol.py`、`core/tool_registry.py`、`evidence/extraction_guards.py` 已搬移实现；后续可继续收敛日志初始化和历史 re-export |
+| P2 | `modules/researcher_module.py` | 已拆出 `modules/researcher_trace.py`、`modules/researcher_loop.py`、`modules/researcher_planning.py`、`modules/researcher_prompting.py`、`modules/researcher_response.py`、`modules/researcher_routing.py`、`modules/researcher_tools.py`、`modules/researcher_review.py`、`modules/researcher_compression.py`；主 prompt/模型装配、响应解析/恢复、模型超时/no-tool-calls/完成态/修复预算路由和 review prompt/上下文构造/模型配置/fallback 解析已迁出，后续继续拆 researcher 节点内部其他 handoff 路由编排 |
 | P2 | 旧 `deep_researcher.py` | 已拆出 `pipeline/brief.py`, `pipeline/findings.py`, `pipeline/delivery.py`, `pipeline/final_report.py`；兼容入口已删除，`core/graph.py` 是唯一主流程编排入口 |
-| P3 | `modules/evidence_module.py` | 已抽出 `evidence/coverage.py`, `evidence/facts.py`, `evidence/clusters.py`, `evidence/synthesis.py`, `evidence/extraction.py`, `evidence/fact_extraction.py`, `evidence/source_registry.py`, `evidence/reduce_payloads.py`, `evidence/fast_synthesis.py`, `evidence/reduce_orchestration.py`, `evidence/scoring.py`, `evidence/reduce_runner.py`, `evidence/state_updates.py`, `evidence/model_setup.py`, `evidence/chunk_planning.py`；后续优先转向 `pipeline/final_report.py` 或 `modules/researcher_module.py` |
+| P3 | `modules/evidence_module.py` | 已抽出 `evidence/coverage.py`, `evidence/facts.py`, `evidence/clusters.py`, `evidence/synthesis.py`, `evidence/extraction.py`, `evidence/extraction_guards.py`, `evidence/fact_extraction.py`, `evidence/source_registry.py`, `evidence/reduce_payloads.py`, `evidence/fast_synthesis.py`, `evidence/reduce_orchestration.py`, `evidence/scoring.py`, `evidence/reduce_runner.py`, `evidence/state_updates.py`, `evidence/model_setup.py`, `evidence/chunk_planning.py`；后续优先转向 `pipeline/final_report.py` 或 `modules/researcher_module.py` |
 
 ## 改文件时的安全边界
 

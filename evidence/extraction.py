@@ -9,7 +9,7 @@ from typing import Any
 
 from core.shared_utils import extract_json_object_from_text, load_json_relaxed
 from core.token_utils import count_tokens, split_content_by_tokens
-from core.utils import extract_partial_array_objects
+from evidence.extraction_guards import extract_partial_array_objects
 from evidence.coverage import normalize_source_url
 
 

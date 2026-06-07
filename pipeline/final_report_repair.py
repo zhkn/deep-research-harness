@@ -9,6 +9,9 @@ import re
 from collections.abc import Container
 from typing import Any
 
+from langchain_core.messages import HumanMessage
+
+from core.model_clients import invoke_with_timeout_and_retries
 from core.token_utils import truncate_content_preserving_head_tail
 from pipeline.final_report_prompt_fields import truncate_prompt_field
 from pipeline.final_report_prompting import build_section_expansion_context
@@ -19,7 +22,12 @@ from pipeline.final_report_text import (
     split_sources_section,
 )
 from pipeline.final_report_grounding import ensure_sources_in_report
+from pipeline.final_report_grounding import (
+    apply_report_grounding,
+    measure_report_grounding,
+)
 from pipeline.final_report_sources import finalize_report_citations
+from report.contract import should_accept_monolithic_repair
 from report.rendering import format_user_facing_report
 
 
@@ -360,4 +368,249 @@ def apply_section_supplements_to_report_body(
     return {
         "report_content": ensure_sources_in_report(repaired_body, reference_lines),
         "supplements": supplements,
+    }
+
+
+async def run_section_budget_repair(
+    *,
+    current_body: str,
+    underfilled_sections: list[dict[str, Any]],
+    rendered_sections: list[dict[str, Any]],
+    section_evidence_packs_text: str,
+    structured_findings_guardrails: str,
+    reference_list: str,
+    model_name: str,
+    configurable_model: Any,
+    writer_model_config: dict[str, Any],
+    reference_lines: list[str],
+) -> dict[str, Any]:
+    """Run one targeted underfilled-section repair pass.
+
+    执行一次章节预算不足的定向补写。
+    """
+
+    section_repair_prompt, allowed_ids = build_section_budget_repair_prompt(
+        current_body=current_body,
+        underfilled_sections=underfilled_sections,
+        rendered_sections=rendered_sections,
+        section_evidence_packs_text=section_evidence_packs_text,
+        structured_findings_guardrails=structured_findings_guardrails,
+        reference_list=reference_list,
+        model_name=model_name,
+    )
+    section_repair = await invoke_with_timeout_and_retries(
+        lambda: configurable_model.with_config(writer_model_config).ainvoke(
+            [HumanMessage(content=section_repair_prompt)]
+        ),
+        timeout_seconds=420,
+        max_retries=0,
+        log_label="最终报告章节预算修复模型调用",
+    )
+    section_repair_text = str(
+        getattr(section_repair, "content", section_repair) or ""
+    ).strip()
+    repair_result = apply_section_supplements_to_report_body(
+        current_body=current_body,
+        supplement_text=section_repair_text,
+        allowed_ids=allowed_ids,
+        reference_lines=reference_lines,
+    )
+    return {
+        "changed": bool(repair_result["supplements"]),
+        "report_content": repair_result["report_content"],
+        "supplements": repair_result["supplements"],
+    }
+
+
+async def run_incremental_expansion(
+    *,
+    final_report_content: str,
+    target_min_chars: int,
+    expand_rounds: int,
+    section_evidence_packs_text: str,
+    structured_findings_guardrails: str,
+    reference_list: str,
+    model_name: str,
+    configurable_model: Any,
+    writer_model_config: dict[str, Any],
+    reference_lines: list[str],
+) -> dict[str, Any]:
+    """Run incremental section-supplement expansion rounds.
+
+    执行最终报告增量扩写轮次。
+    """
+
+    current_report_content = final_report_content
+    rounds_completed = 0
+    stopped_reason = ""
+    for round_idx in range(max(0, int(expand_rounds or 0))):
+        current_body, _ = split_sources_section(current_report_content)
+        if len(current_body) >= target_min_chars:
+            stopped_reason = "target_reached"
+            break
+
+        expand_prompt, allowed_ids = build_incremental_expansion_prompt(
+            current_body=current_body,
+            target_min_chars=target_min_chars,
+            section_evidence_packs_text=section_evidence_packs_text,
+            structured_findings_guardrails=structured_findings_guardrails,
+            reference_list=reference_list,
+            model_name=model_name,
+        )
+        expanded = await invoke_with_timeout_and_retries(
+            lambda: configurable_model.with_config(writer_model_config).ainvoke(
+                [HumanMessage(content=expand_prompt)]
+            ),
+            timeout_seconds=600,
+            max_retries=0,
+            log_label=f"最终报告增量扩写模型调用[{round_idx + 1}/{expand_rounds}]",
+        )
+        expanded_text = str(getattr(expanded, "content", expanded) or "").strip()
+        if not expanded_text:
+            stopped_reason = "empty_response"
+            break
+
+        expansion_result = apply_section_supplements_to_report_body(
+            current_body=current_body,
+            supplement_text=expanded_text,
+            allowed_ids=allowed_ids,
+            reference_lines=reference_lines,
+        )
+        if not expansion_result["supplements"]:
+            stopped_reason = "no_valid_supplements"
+            break
+
+        current_report_content = str(expansion_result["report_content"])
+        rounds_completed += 1
+
+    return {
+        "changed": current_report_content != final_report_content,
+        "report_content": current_report_content,
+        "rounds_completed": rounds_completed,
+        "stopped_reason": stopped_reason,
+    }
+
+
+async def run_global_length_repair(
+    *,
+    final_report_content: str,
+    target_min_chars: int,
+    section_evidence_packs_text: str,
+    structured_findings_guardrails: str,
+    reference_list: str,
+    model_name: str,
+    configurable_model: Any,
+    writer_model_config: dict[str, Any],
+    reference_lines: list[str],
+    current_body: str,
+) -> dict[str, Any]:
+    """Run the full-report length repair rewrite.
+
+    执行整稿长度修复重写。
+    """
+
+    length_repair_prompt = build_global_length_repair_prompt(
+        final_report_content=final_report_content,
+        target_min_chars=target_min_chars,
+        section_evidence_packs_text=section_evidence_packs_text,
+        structured_findings_guardrails=structured_findings_guardrails,
+        reference_list=reference_list,
+        model_name=model_name,
+    )
+    repaired_long_report = await invoke_with_timeout_and_retries(
+        lambda: configurable_model.with_config(writer_model_config).ainvoke(
+            [HumanMessage(content=length_repair_prompt)]
+        ),
+        timeout_seconds=420,
+        max_retries=0,
+        log_label="最终报告长度修复模型调用",
+    )
+    length_repair_result = prepare_length_repair_output(
+        repaired_report_text=str(
+            getattr(repaired_long_report, "content", repaired_long_report) or ""
+        ),
+        reference_lines=reference_lines,
+        current_body=current_body,
+    )
+    return {
+        "changed": bool(length_repair_result["accepted"]),
+        "accepted": bool(length_repair_result["accepted"]),
+        "report_content": length_repair_result["report_content"],
+        "body": length_repair_result["body"],
+    }
+
+
+async def run_monolithic_report_repair(
+    *,
+    final_report_prompt: str,
+    configurable_model: Any,
+    writer_model_config: dict[str, Any],
+    evidence_clusters: list[dict[str, Any]],
+    citation_map: dict[str, Any],
+    reference_lines: list[str],
+    coverage_threshold: float,
+    coverage_matrix: dict[str, Any],
+    fact_lookup: dict[str, Any],
+    current_body_reference_count: int,
+    current_coverage_ratio: float,
+) -> dict[str, Any]:
+    """Run a full-report repair pass and return acceptance metrics.
+
+    执行整稿修复候选生成、证据锚定评估和采纳判断。
+    """
+
+    monolithic_report = await invoke_with_timeout_and_retries(
+        lambda: configurable_model.with_config(writer_model_config).ainvoke(
+            [HumanMessage(content=final_report_prompt)]
+        ),
+        timeout_seconds=420,
+        max_retries=0,
+        log_label="最终报告整稿修复模型调用",
+    )
+    raw_content = str(getattr(monolithic_report, "content", monolithic_report) or "")
+    (
+        coverage_ratio,
+        uncovered_clusters,
+        coverage_total,
+        covered_count,
+        body_reference_count,
+        _,
+    ) = measure_report_grounding(
+        raw_content,
+        evidence_clusters=evidence_clusters,
+        citation_map=citation_map,
+        reference_lines=reference_lines,
+    )
+    (
+        report_with_appendix,
+        coverage_ratio,
+        uncovered_clusters,
+        coverage_total,
+        covered_count,
+        body_reference_count,
+    ) = apply_report_grounding(
+        raw_content,
+        coverage_threshold_value=coverage_threshold,
+        evidence_clusters=evidence_clusters,
+        citation_map=citation_map,
+        reference_lines=reference_lines,
+        coverage_matrix=coverage_matrix,
+        fact_lookup=fact_lookup,
+        enforce_reference_floor=False,
+    )
+    accepted = should_accept_monolithic_repair(
+        current_body_reference_count=current_body_reference_count,
+        current_coverage_ratio=current_coverage_ratio,
+        candidate_body_reference_count=body_reference_count,
+        candidate_coverage_ratio=coverage_ratio,
+    )
+    return {
+        "accepted": accepted,
+        "report_with_appendix": report_with_appendix,
+        "raw_content": raw_content,
+        "coverage_ratio": coverage_ratio,
+        "uncovered_clusters": uncovered_clusters,
+        "coverage_total": coverage_total,
+        "covered_count": covered_count,
+        "body_reference_count": body_reference_count,
     }

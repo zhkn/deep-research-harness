@@ -33,6 +33,15 @@ def test_researcher_review_helpers_live_in_review_module() -> None:
 
     assert researcher_review.ResearchReviewDecision.__module__ == "modules.researcher_review"
     assert researcher_review.sanitize_review_content.__module__ == "modules.researcher_review"
+    assert researcher_review.build_review_prompt.__module__ == "modules.researcher_review"
+    assert researcher_review.build_review_messages.__module__ == "modules.researcher_review"
+    assert researcher_review.build_review_model_config.__module__ == "modules.researcher_review"
+    assert researcher_review.build_structured_review_model.__module__ == "modules.researcher_review"
+    assert researcher_review.build_review_failure_context.__module__ == "modules.researcher_review"
+    assert (
+        researcher_review.parse_review_decision_from_fallback_response.__module__
+        == "modules.researcher_review"
+    )
     assert (
         researcher_review.extract_independent_sources_from_messages.__module__
         == "modules.researcher_review"
@@ -41,6 +50,11 @@ def test_researcher_review_helpers_live_in_review_module() -> None:
     assert researcher_review.estimate_research_value_score.__module__ == "modules.researcher_review"
     assert researcher_review.build_professional_quality_block.__module__ == "modules.researcher_review"
     assert researcher_module.handle_review_failure is researcher_review.handle_review_failure
+    assert researcher_module.build_review_messages is researcher_review.build_review_messages
+    assert (
+        researcher_module.parse_review_decision_from_fallback_response
+        is researcher_review.parse_review_decision_from_fallback_response
+    )
 
 
 def test_researcher_compression_lives_in_compression_module() -> None:
@@ -84,6 +98,109 @@ def test_researcher_planning_helpers_live_in_planning_module() -> None:
     assert (
         researcher_module.build_query_variants_hint
         is researcher_planning.build_query_variants_hint
+    )
+
+
+def test_researcher_prompting_helpers_live_in_prompting_module() -> None:
+    from modules import researcher_module, researcher_prompting
+
+    assert (
+        researcher_prompting.build_research_model_config.__module__
+        == "modules.researcher_prompting"
+    )
+    assert (
+        researcher_prompting.build_researcher_prompt.__module__
+        == "modules.researcher_prompting"
+    )
+    assert (
+        researcher_prompting.build_role_completion_guidance.__module__
+        == "modules.researcher_prompting"
+    )
+    assert (
+        researcher_prompting.build_researcher_initial_messages.__module__
+        == "modules.researcher_prompting"
+    )
+    assert (
+        researcher_prompting.build_research_model.__module__
+        == "modules.researcher_prompting"
+    )
+    assert (
+        researcher_module.build_research_model_config
+        is researcher_prompting.build_research_model_config
+    )
+    assert (
+        researcher_module.build_researcher_prompt
+        is researcher_prompting.build_researcher_prompt
+    )
+    assert (
+        researcher_module.build_role_completion_guidance
+        is researcher_prompting.build_role_completion_guidance
+    )
+    assert (
+        researcher_module.build_researcher_initial_messages
+        is researcher_prompting.build_researcher_initial_messages
+    )
+    assert (
+        researcher_module.build_research_model
+        is researcher_prompting.build_research_model
+    )
+
+
+def test_researcher_response_helpers_live_in_response_module() -> None:
+    from modules import researcher_module, researcher_response
+
+    assert (
+        researcher_response.allowed_tool_names.__module__
+        == "modules.researcher_response"
+    )
+    assert (
+        researcher_response.ensure_researcher_tool_calls.__module__
+        == "modules.researcher_response"
+    )
+    assert (
+        researcher_module.allowed_tool_names
+        is researcher_response.allowed_tool_names
+    )
+    assert (
+        researcher_module.ensure_researcher_tool_calls
+        is researcher_response.ensure_researcher_tool_calls
+    )
+
+
+def test_researcher_routing_helpers_live_in_routing_module() -> None:
+    from modules import researcher_module, researcher_routing
+
+    assert (
+        researcher_routing.route_missing_tool_calls.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_completed_research_handoff.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_model_timeout_handoff.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_repair_budget_exhausted.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_module.route_missing_tool_calls
+        is researcher_routing.route_missing_tool_calls
+    )
+    assert (
+        researcher_module.route_completed_research_handoff
+        is researcher_routing.route_completed_research_handoff
+    )
+    assert (
+        researcher_module.route_model_timeout_handoff
+        is researcher_routing.route_model_timeout_handoff
+    )
+    assert (
+        researcher_module.route_repair_budget_exhausted
+        is researcher_routing.route_repair_budget_exhausted
     )
 
 

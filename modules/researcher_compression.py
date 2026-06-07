@@ -35,7 +35,7 @@ from core.token_utils import (
     split_content_by_tokens_with_overlap,
     truncate_content_by_tokens_preserving_urls,
 )
-from core.utils import (
+from evidence.extraction_guards import (
     compute_compact_fact_limit,
     compute_fact_extraction_chunk_budget,
     extract_partial_array_objects,

@@ -11,9 +11,33 @@ from typing import Any
 from pipeline.final_report_grounding import ensure_sources_in_report
 from pipeline.final_report_section_packets import resolve_section_cluster_packets
 from pipeline.final_report_sections import build_section_fallback_body
-from pipeline.final_report_sources import extract_reference_numbers
+from pipeline.final_report_sources import (
+    extract_reference_numbers,
+    finalize_report_citations,
+)
 from pipeline.final_report_text import contains_chinese
-from report.rendering import render_report_markdown
+from report.rendering import format_user_facing_report, render_report_markdown
+from report.verification import report_text_looks_like_failure
+
+
+def prepare_fallback_report_output(
+    *,
+    fallback_report: str,
+    reference_lines: list[str],
+) -> str | None:
+    """Finalize a deterministic fallback report, or reject failure placeholders.
+
+    定稿确定性回退报告；若是失败占位文本则返回 None。
+    """
+
+    if report_text_looks_like_failure(fallback_report):
+        return None
+    return format_user_facing_report(
+        finalize_report_citations(
+            ensure_sources_in_report(fallback_report, reference_lines),
+            reference_lines,
+        )
+    )
 
 
 def build_heuristic_terminal_section(

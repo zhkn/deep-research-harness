@@ -9,7 +9,7 @@ import logging
 from dataclasses import dataclass
 
 from core.token_utils import count_tokens
-from core.utils import (
+from evidence.extraction_guards import (
     compute_fact_extraction_chunk_budget,
     sanitize_text_for_evidence_extraction,
 )

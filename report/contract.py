@@ -117,9 +117,58 @@ def should_retry_with_monolithic_report(
     return weak_grounding or weak_references
 
 
+def compute_parallel_acceptance_ratio(coverage_threshold: float) -> float:
+    """Compute the lower acceptance ratio for weak parallel report retries."""
+    return min(0.35, max(0.25, float(coverage_threshold or 0) * 0.45))
+
+
 def should_allow_monolithic_report_repair(report_contract: dict[str, Any]) -> bool:
     """Return whether weak parallel output may be replaced by a full monolithic draft."""
     return not bool((report_contract or {}).get("compact_answer"))
+
+
+def should_run_monolithic_report_repair(
+    *,
+    report_contract: dict[str, Any],
+    used_parallel_report: bool,
+    hard_evidence_gap: bool,
+    coverage_total: int,
+    coverage_ratio: float,
+    coverage_threshold: float,
+    body_reference_count: int,
+    minimum_body_references: int,
+    reference_line_count: int,
+    fact_source_count: int,
+) -> bool:
+    """Return whether weak parallel output should be retried with monolithic writing."""
+    if not should_allow_monolithic_report_repair(report_contract):
+        return False
+    return should_retry_with_monolithic_report(
+        used_parallel_report=used_parallel_report,
+        hard_evidence_gap=hard_evidence_gap,
+        coverage_total=coverage_total,
+        coverage_ratio=coverage_ratio,
+        parallel_acceptance_ratio=compute_parallel_acceptance_ratio(coverage_threshold),
+        body_reference_count=body_reference_count,
+        minimum_body_references=minimum_body_references,
+        reference_line_count=reference_line_count,
+        fact_source_count=fact_source_count,
+    )
+
+
+def should_accept_monolithic_repair(
+    *,
+    current_body_reference_count: int,
+    current_coverage_ratio: float,
+    candidate_body_reference_count: int,
+    candidate_coverage_ratio: float,
+) -> bool:
+    """Return whether a monolithic repair improves grounding enough to replace output."""
+    return (
+        int(candidate_body_reference_count or 0)
+        > int(current_body_reference_count or 0)
+        or float(candidate_coverage_ratio or 0) > float(current_coverage_ratio or 0)
+    )
 
 
 def should_enter_evidence_gap_mode(
@@ -800,6 +849,9 @@ __all__ = [
     "extract_json_object_from_text",
     "normalize_report_section_key",
     "contains_chinese_text",
+    "compute_parallel_acceptance_ratio",
+    "should_accept_monolithic_repair",
+    "should_run_monolithic_report_repair",
     "should_retry_with_monolithic_report",
     "should_allow_monolithic_report_repair",
     "should_enter_evidence_gap_mode",

@@ -1,15 +1,12 @@
 """Researcher module with quality review gate."""
 
 import asyncio
-import json
 import logging
-from datetime import datetime
 from typing import Any, Literal
 
 from langchain.chat_models import init_chat_model
 from langchain_core.messages import (
     AIMessage,
-    HumanMessage,
     SystemMessage,
     ToolMessage,
 )
@@ -23,8 +20,6 @@ from core.state import (
     ResearcherState,
 )
 from core.shared_utils import (
-    extract_json_object_from_text,
-    get_today_str,
     load_json_relaxed,
 )
 from core.model_clients import (
@@ -33,13 +28,9 @@ from core.model_clients import (
     invoke_with_timeout_and_retries,
 )
 from core.tool_protocol import (
-    extract_tool_calls_with_llm,
     normalize_think_tool_args,
-    parse_tool_calls_from_content,
-    recover_tool_calls_from_invalid,
 )
-from core.utils import get_all_tools
-from prompts.templates import research_system_prompt
+from core.tool_registry import get_all_tools
 from researcher_loop_utils import (
     is_search_tool_name,
     summarize_search_observation,
@@ -57,7 +48,6 @@ from modules.researcher_trace import (
 )
 from modules.researcher_tools import (
     _tool_display_name,
-    build_available_tools_block,
     execute_tool_safely,
     filter_tools_for_role,
 )
@@ -65,6 +55,23 @@ from modules.researcher_planning import (
     build_query_variants_hint,
     build_subquestion_plan,
     derive_topic_subquestions,
+)
+from modules.researcher_prompting import (
+    build_research_model,
+    build_research_model_config,
+    build_researcher_initial_messages,
+    build_researcher_prompt,
+    build_role_completion_guidance,
+)
+from modules.researcher_response import (
+    allowed_tool_names,
+    ensure_researcher_tool_calls,
+)
+from modules.researcher_routing import (
+    route_completed_research_handoff,
+    route_model_timeout_handoff,
+    route_missing_tool_calls,
+    route_repair_budget_exhausted,
 )
 from modules.researcher_loop import (
     compute_context_input_budget,
@@ -74,11 +81,12 @@ from modules.researcher_loop import (
     truncate_tool_observation,
 )
 from modules.researcher_review import (
-    ResearchReviewDecision,
-    estimate_dimension_coverage,
-    extract_independent_sources_from_messages,
+    build_review_failure_context,
+    build_review_messages,
+    build_review_model_config,
+    build_structured_review_model,
     handle_review_failure,
-    sanitize_review_content,
+    parse_review_decision_from_fallback_response,
 )
 
 logger = logging.getLogger("DeepResearch")
@@ -134,85 +142,24 @@ async def researcher(
             "search API or add MCP tools to your configuration."
         )
 
-    research_model_config = {
-        "model": configurable.research_model,
-        "max_tokens": configurable.research_model_max_tokens,
-        "api_key": get_api_key_for_model(configurable.research_model, config),
-        "tags": ["langsmith:nostream"],
-        "streaming": False,
-        "temperature": 0.1,
-        "top_p": 1,
-    }
-
-    now = datetime.now()
-    current_year = now.year
-    recent_five_years_range = f"{current_year - 4}-{current_year}"
-    recent_five_years_list = ", ".join(
-        str(year) for year in range(current_year - 4, current_year + 1)
-    )
-    recent_three_years_range = f"{current_year - 2}-{current_year}"
-
-    available_tools_block = build_available_tools_block(tools)
-    base_researcher_prompt = research_system_prompt.format(
-        mcp_prompt=configurable.mcp_prompt or "",
-        date=get_today_str(),
-        current_year=current_year,
-        recent_five_years_range=recent_five_years_range,
-        recent_five_years_list=recent_five_years_list,
-        recent_three_years_range=recent_three_years_range,
-        available_tools_block=available_tools_block,
-    )
     research_topic = state.get("research_topic", "")
-    subquestion_plan = build_subquestion_plan(
-        research_topic,
-        role,
+    researcher_prompt = build_researcher_prompt(
+        configurable=configurable,
+        tools=tools,
+        research_topic=research_topic,
+        role=role,
     )
-    query_variants_hint = build_query_variants_hint(
-        research_topic,
-        role,
-    )
-    quality_constraints = (
-        "<Quality Constraints>\n"
-        "1) 先做检索再下结论，禁止无依据断言；\n"
-        "2) 区分事实与判断；\n"
-        "3) 尽量提供反证或冲突信息；\n"
-        "4) 每个关键结论优先提供2条独立来源，若不足需明确说明；\n"
-        "5) 输出中保留来源线索与关键原句，便于最终报告引用闭环；\n"
-        "6) 当主题包含比较/选型/评估时，必须输出横向对比维度与适用边界；\n"
-        "7) 优先抽取可验证硬信息：时间、数值、机构、样本口径；\n"
-        "8) 仅在检索失败、需要调整策略或准备降级时调用 think_tool；\n"
-        "9) 结论应包含适用条件，避免绝对化表达；\n"
-        "10) 内容应覆盖至少4个关键分析维度（如现状/驱动/对比/风险）。\n"
-        "</Quality Constraints>"
-    )
-    researcher_prompt = "\n\n".join(
-        [
-            base_researcher_prompt,
-            subquestion_plan,
-            query_variants_hint,
-            quality_constraints,
-        ]
+    messages = build_researcher_initial_messages(
+        researcher_prompt=researcher_prompt,
+        role_completion_guidance=build_role_completion_guidance(),
+        researcher_messages=researcher_messages,
     )
 
-    role_completion_guidance = (
-        "<Role-specific Completion Gate>\n"
-        "在调用 ResearchComplete 前，必须先在 think_tool 中自检并确认：\n"
-        "1) 至少覆盖4个关键分析维度（可按主题自适配）；\n"
-        "2) 关键结论尽量具备2条独立来源，若不足需说明检索缺口；\n"
-        "3) 至少1条反证/争议/限制条件（若无，需说明检索范围）；\n"
-        "4) 至少1处横向对比（竞品/方案/行业基准）或说明无法获取。\n"
-        "若未满足上述要求，不要调用 ResearchComplete。\n"
-        "</Role-specific Completion Gate>"
-    )
-    messages = [
-        SystemMessage(content=researcher_prompt),
-        SystemMessage(content=role_completion_guidance),
-    ] + researcher_messages
-
-    research_model = (
-        configurable_model.bind_tools(tools, parallel_tool_calls=True, tool_choice="any")
-        .with_retry(stop_after_attempt=configurable.max_structured_output_retries)
-        .with_config(research_model_config)
+    research_model = build_research_model(
+        configurable_model=configurable_model,
+        tools=tools,
+        configurable=configurable,
+        config=config,
     )
 
     # Context optimization: trim context to fit model input budget
@@ -268,76 +215,24 @@ async def researcher(
             log_label=f"研究员[{state.get('researcher_id', 'N/A')}] 模型调用",
         )
     except asyncio.TimeoutError:
-        logger.error("子研究员模型调用超时，进入审查阶段")
-        emit_researcher_trace(
-            researcher_id,
-            role,
-            "model_timeout_handoff",
+        return route_model_timeout_handoff(
+            researcher_id=researcher_id,
+            role=role,
             topic_excerpt=topic_excerpt,
-        )
-        return Command(
-            goto="review_research",
-            update={
-                "researcher_messages": researcher_messages,
-                "researcher_retry_count": 0,
-            },
+            researcher_messages=researcher_messages,
+            route_logger=logger,
         )
 
-    if not response.tool_calls and isinstance(response.content, str):
-        parsed_tool_calls = parse_tool_calls_from_content(response.content)
-        allowed_tool_names = {
-            tool.name if hasattr(tool, "name") else tool.get("name", "")
-            for tool in tools
-        }
-        parsed_tool_calls = [
-            tc for tc in parsed_tool_calls if tc.get("name") in allowed_tool_names
-        ]
-        if not parsed_tool_calls:
-            parsed_tool_calls = await extract_tool_calls_with_llm(
-                content=response.content,
-                allowed_tools=allowed_tool_names,
-                model_name=configurable.research_model,
-                api_key=get_api_key_for_model(configurable.research_model, config),
-                max_retries=configurable.max_structured_output_retries,
-                timeout_seconds=configurable.llm_request_timeout_seconds,
-            )
-
-        if parsed_tool_calls:
-            logger.warning(
-                f"researcher[{state.get('researcher_id', 'N/A')}] 未返回 tool_calls，已从文本抽取到 {len(parsed_tool_calls)} 个工具调用"
-            )
-            response = AIMessage(
-                content=response.content,
-                tool_calls=parsed_tool_calls,
-                additional_kwargs=response.additional_kwargs,
-                response_metadata=response.response_metadata,
-                id=response.id,
-            )
-
-    if not response.tool_calls and getattr(response, "invalid_tool_calls", None):
-        recovered_calls = recover_tool_calls_from_invalid(
-            response.invalid_tool_calls
-        )
-        allowed_tool_names = {
-            tool.name if hasattr(tool, "name") else tool.get("name", "")
-            for tool in tools
-        }
-        recovered_calls = [
-            tc for tc in recovered_calls if tc.get("name") in allowed_tool_names
-        ]
-        if recovered_calls:
-            logger.warning(
-                "researcher[%s] 从 invalid_tool_calls 中恢复了 %d 个工具调用",
-                state.get("researcher_id", "N/A"),
-                len(recovered_calls),
-            )
-            response = AIMessage(
-                content=response.content,
-                tool_calls=recovered_calls,
-                additional_kwargs=response.additional_kwargs,
-                response_metadata=response.response_metadata,
-                id=response.id,
-            )
+    response = await ensure_researcher_tool_calls(
+        response=response,
+        tools=tools,
+        model_name=configurable.research_model,
+        api_key=get_api_key_for_model(configurable.research_model, config),
+        max_retries=configurable.max_structured_output_retries,
+        timeout_seconds=configurable.llm_request_timeout_seconds,
+        researcher_id=researcher_id,
+        response_logger=logger,
+    )
 
     if response.tool_calls:
         tool_names = [tc["name"] for tc in response.tool_calls]
@@ -419,81 +314,26 @@ async def researcher_tools(
     max_repair_tool_calls = configurable.max_repair_tool_calls
 
     if in_repair_mode and repair_tool_calls_used >= max_repair_tool_calls:
-        logger.warning(
-            f"researcher[{researcher_id} - {role.upper()}] 修复预算已耗尽，强制进入压缩阶段"
-        )
-        return Command(
-            goto="compress_research",
-            update={
-                "last_review_decision": "fail",
-                "review_feedback": "修复预算已耗尽",
-                "in_repair_mode": False,
-            },
+        return route_repair_budget_exhausted(
+            researcher_id=researcher_id,
+            role=role,
+            route_logger=logger,
         )
 
     if not has_tool_calls:
-        retry_count = state.get("researcher_retry_count", 0)
-        max_retries = configurable.max_researcher_tool_call_retries
-
-        logger.warning(
-            f"researcher[{researcher_id} - {role.upper()}] 未返回 tool calls (第{retry_count + 1}次尝试, 最多{max_retries}次)"
-        )
-
-        if should_retry_missing_tool_calls(
-            retry_count=retry_count,
-            max_retries=max_retries,
+        return route_missing_tool_calls(
+            retry_count=state.get("researcher_retry_count", 0),
+            max_retries=configurable.max_researcher_tool_call_retries,
             tool_call_iterations=state.get("tool_call_iterations", 0),
             in_repair_mode=in_repair_mode,
             response_content=str(getattr(most_recent_message, "content", "") or ""),
-        ):
-            logger.info(
-                f"researcher[{researcher_id} - {role.upper()}] 将重试 (重试次数: {retry_count + 1}/{max_retries}) 主题: {topic_summary}..."
-            )
-            emit_researcher_trace(
-                researcher_id,
-                role,
-                "retry_no_tool_calls",
-                tool_call_iterations=current_iteration,
-                retry_count=retry_count + 1,
-                topic_excerpt=research_topic[:180],
-            )
-            return Command(
-                goto="researcher",
-                update={
-                    "researcher_retry_count": retry_count + 1,
-                    "researcher_messages": [
-                        SystemMessage(
-                            content=(
-                                "上一轮你输出了研究计划或说明文字，但没有实际执行工具。"
-                                "下一条回复必须直接调用搜索工具或返回 ResearchComplete；"
-                                "禁止再次输出“研究启动声明”“第一步计划”之类的铺垫文本。"
-                            )
-                        )
-                    ],
-                    "research_topic": state.get("research_topic", ""),
-                    "researcher_id": researcher_id,
-                    "tool_call_iterations": state.get("tool_call_iterations", 0),
-                },
-            )
-        else:
-            logger.error(
-                f"researcher[{researcher_id}] 已重试{max_retries}次仍未返回 tool calls, 进入压缩阶段"
-            )
-            emit_researcher_trace(
-                researcher_id,
-                role,
-                "handoff_review_no_tool_calls",
-                tool_call_iterations=current_iteration,
-                retry_count=retry_count,
-                topic_excerpt=research_topic[:180],
-            )
-            return Command(
-                goto="review_research",
-                update={
-                    "researcher_messages": researcher_messages,
-                    "researcher_retry_count": 0,
-                },
-            )
+            researcher_id=researcher_id,
+            role=role,
+            research_topic=research_topic,
+            researcher_messages=researcher_messages,
+            current_iteration=current_iteration,
+            route_logger=logger,
+        )
 
     if state.get("researcher_retry_count", 0) > 0:
         logger.info(
@@ -687,30 +527,21 @@ async def researcher_tools(
     )
 
     if exceeded_iterations or research_complete_called:
-        logger.info(f"[{role.upper()}] {topic_summary}... - 完成，准备进入审查")
-        emit_search_observation_assessment(
-            researcher_id,
-            role,
-            search_tool_calls_this_round,
-            low_signal_search_calls_this_round,
-            search_observation_summaries,
-            "review",
-        )
-        emit_researcher_trace(
-            researcher_id,
-            role,
-            "handoff_review",
-            reason="max_iterations" if exceeded_iterations else "research_complete",
-            tool_call_iterations=current_iteration,
-        )
-
-        return Command(
-            goto="review_research",
-            update={
-                "researcher_messages": review_seed_messages + tool_outputs,
-                "raw_notes": accumulated_raw_notes,
-                **update_repair_state,
-            },
+        return route_completed_research_handoff(
+            researcher_id=researcher_id,
+            role=role,
+            topic_summary=topic_summary,
+            review_seed_messages=review_seed_messages,
+            tool_outputs=tool_outputs,
+            accumulated_raw_notes=accumulated_raw_notes,
+            update_repair_state=update_repair_state,
+            search_tool_calls_this_round=search_tool_calls_this_round,
+            low_signal_search_calls_this_round=low_signal_search_calls_this_round,
+            search_observation_summaries=search_observation_summaries,
+            current_iteration=current_iteration,
+            exceeded_iterations=exceeded_iterations,
+            observation_emitter=emit_search_observation_assessment,
+            route_logger=logger,
         )
 
     if next_low_signal_streak >= 2:
@@ -847,157 +678,30 @@ async def review_research(
         f"主题: {research_topic[:50]}..."
     )
 
-    review_prompt = """你是一名研究质量审查员，负责评估研究内容的质量和完整性。
-
-你的工作是评估研究员生成的研究内容是否满足质量标准，并决定是否需要重新进行研究。
-你需要检查：
-1. 幻觉检测 - 内容是否包含无依据的编造信息
-2. 内容充分性 - 是否足以回答研究问题
-3. 证据质量 - 声明是否有工具调用结果支持
-
-<Research Context>
-研究主题：{research_topic}
-研究员ID：{researcher_id}
-当前是第 {review_count} 次审查（最多 {max_attempts} 次）
-</Research Context>
-
-<Evaluation Criteria>
-
-**1. 幻觉检测**
-- 检查是否有无证据支持的声明
-- 验证所有声称的事实是否有工具调用结果支持
-- 识别编造的URL或来源
-- 检测数值不一致或矛盾
-
-**2. 内容充分性**
-- 评估是否充分回答了研究问题
-- 检查是否遗漏关键信息
-- 评估研究深度和完整性
-- 检查是否覆盖至少4个关键分析维度（可按主题自适配）
- - **信息缺口说明**：若研究员已明确列出检索范围并说明“无公开资料/未检索到”，可视为尽责完成该子任务，不因缺失而直接判定不通过
-
-**3. 来源引用**
-- 验证所有引用是否真实存在
-- 无 URL 的内部数据可用 [Internal Data]
-- 确保没有编造虚假URL
-
-</Evaluation Criteria>
-
-<Decision Guidelines>
-
-**通过审查的情况（passes_quality_check = True）**：
-- 无明显幻觉
-- 内容充分回答了研究问题
-- 所有重要声明都有证据支持
-- 来源引用正确且真实
-- confidence_score >= 0.7
- - **若明确声明“无公开资料”且列出检索范围与来源，也可通过审查（但需在反馈中标注信息缺口）**
-
-**未通过审查的情况（passes_quality_check = False）**：
-- 检测到幻觉或编造信息
-- 内容严重不足以回答问题
-- 缺少关键信息
-- 来源引用错误或虚构
-- confidence_score < 0.7
-
-**补充说明（公开信息缺失）**：
-- 若研究员已明确说明检索范围、来源类型与缺失项，**不得**仅因公开信息缺失而判定不通过。
-- 仅当研究员编造事实、隐瞒缺失或编造来源时，才可据此判定不通过。
-
-</Decision Guidelines>
-
-<Output Requirements>
-请严格遵守以下要求：
-1. 禁止调用任何工具或函数
-2. 禁止输出 functions 或 tool_calls 相关格式
-3. 只输出一个JSON对象，不要添加多余文字或代码块
-</Output Requirements>
-
- 请以JSON格式返回评估结果，包含以下字段：
-{{
-    "passes_quality_check": boolean,
-    "has_hallucination": boolean,
-    "is_sufficient": boolean,
-    "confidence_score": float (0.0-1.0),
-    "feedback": "详细反馈说明",
-    "specific_issues": ["具体问题1", "具体问题2"]
-}}
- """
-
-    formatted_review_prompt = review_prompt.format(
+    review_messages, source_count, estimated_dimensions = build_review_messages(
+        researcher_messages=researcher_messages,
         research_topic=research_topic,
         researcher_id=researcher_id,
         review_count=review_count,
         max_attempts=max_attempts,
     )
 
-    review_context_lines = []
-    for msg in researcher_messages:
-        if isinstance(msg, ToolMessage):
-            tool_name = getattr(msg, "name", "tool")
-            if tool_name == "think_tool":
-                continue
-            sanitized_content = sanitize_review_content(str(msg.content))
-            review_context_lines.append(f"[Tool:{tool_name}] {sanitized_content}")
-        elif isinstance(msg, AIMessage):
-            sanitized_content = sanitize_review_content(str(msg.content))
-            review_context_lines.append(f"[AI] {sanitized_content}")
-        elif isinstance(msg, HumanMessage):
-            review_context_lines.append(f"[Human] {str(msg.content)}")
-        elif isinstance(msg, SystemMessage):
-            review_context_lines.append(f"[System] {str(msg.content)}")
-        else:
-            sanitized_content = sanitize_review_content(str(msg))
-            review_context_lines.append(sanitized_content)
-
-    review_context = "\n".join(review_context_lines).strip()
-    if not review_context:
-        review_context = "无研究内容可供审查。"
-
-    independent_sources = extract_independent_sources_from_messages(researcher_messages)
-    estimated_dimensions = estimate_dimension_coverage(review_context)
-    source_count = len(independent_sources)
-
-    review_context = (
-        f"{review_context}\n\n"
-        "<Auto Quality Metrics>\n"
-        f"- independent_sources_count: {source_count}\n"
-        f"- estimated_dimension_coverage: {estimated_dimensions}\n"
-        "- target_independent_sources_per_key_conclusion: >= 2\n"
-        "- target_dimensions: >= 4\n"
-        "</Auto Quality Metrics>"
+    review_model_config = build_review_model_config(configurable, config)
+    review_model = build_structured_review_model(
+        configurable_model=configurable_model,
+        configurable=configurable,
+        config=config,
     )
-
-    review_messages = [
-        SystemMessage(content=formatted_review_prompt),
-        HumanMessage(content=f"<Research Notes>\n{review_context}\n</Research Notes>"),
-    ]
-
-    review_model_config = {
-        "model": configurable.research_model,
-        "max_tokens": configurable.research_model_max_tokens,
-        "api_key": get_api_key_for_model(configurable.research_model, config),
-        "tags": ["langsmith:nostream"],
-        "streaming": False,
-        "temperature": 0.1,
-    }
-
-    review_model = (
-        configurable_model.with_structured_output(ResearchReviewDecision)
-        .with_retry(stop_after_attempt=configurable.max_structured_output_retries)
-        .with_config(review_model_config)
+    review_failure_context = build_review_failure_context(
+        review_count=review_count,
+        max_attempts=max_attempts,
+        in_repair_mode=in_repair_mode,
+        main_budget_exhausted=main_budget_exhausted,
+        repair_tool_calls_used=repair_tool_calls_used,
+        max_repair_tool_calls=max_repair_tool_calls,
+        configurable=configurable,
+        researcher_id=researcher_id,
     )
-
-    review_failure_context: dict[str, Any] = {
-        "review_count": review_count,
-        "max_attempts": max_attempts,
-        "in_repair_mode": in_repair_mode,
-        "main_budget_exhausted": main_budget_exhausted,
-        "repair_tool_calls_used": repair_tool_calls_used,
-        "max_repair_tool_calls": max_repair_tool_calls,
-        "preserve_failed_research": configurable.preserve_failed_research,
-        "researcher_id": researcher_id,
-    }
 
     try:
         logger.debug("正在调用审查模型...")
@@ -1122,135 +826,47 @@ async def review_research(
 
             logger.debug(f"回退模式: 模型响应类型: {type(fallback_response)}")
 
-            if isinstance(fallback_response, str):
-                response_str = fallback_response
-                logger.debug(f"回退模式: 原始响应长度: {len(response_str)}")
-                logger.debug(f"回退模式: 响应内容(前300字): {response_str[:300]}...")
+            review_result = parse_review_decision_from_fallback_response(
+                fallback_response
+            )
+            if review_result is not None:
+                logger.info("回退模式: 成功解析审查结果")
 
-                json_str = extract_json_object_from_text(
-                    response_str, marker="passes_quality_check"
+                if (
+                    review_result.passes_quality_check
+                    and review_result.confidence_score >= 0.7
+                ):
+                    emit_researcher_trace(
+                        researcher_id,
+                        role,
+                        "review_result",
+                        status="pass_fallback",
+                        confidence=review_result.confidence_score,
+                        review_count=review_count + 1,
+                    )
+                    return Command(
+                        goto="compress_research",
+                        update={
+                            "last_review_decision": "pass",
+                            "review_count": review_count + 1,
+                            "in_repair_mode": False,
+                        },
+                    )
+
+                emit_researcher_trace(
+                    researcher_id,
+                    role,
+                    "review_result",
+                    status="fail_fallback",
+                    confidence=review_result.confidence_score,
+                    review_count=review_count + 1,
                 )
-
-                if json_str:
-                    logger.debug(f"回退模式: 成功提取JSON对象")
-
-                    try:
-                        logger.debug(f"回退模式: 尝试解析JSON对象")
-                        fallback_data = json.loads(json_str)
-                        review_result = ResearchReviewDecision(
-                            passes_quality_check=fallback_data.get(
-                                "passes_quality_check", True
-                            ),
-                            has_hallucination=fallback_data.get(
-                                "has_hallucination", False
-                            ),
-                            is_sufficient=fallback_data.get("is_sufficient", True),
-                            confidence_score=fallback_data.get("confidence_score", 0.8),
-                            feedback=fallback_data.get(
-                                "feedback", "Review completed via fallback parsing"
-                            ),
-                            specific_issues=fallback_data.get("specific_issues", []),
-                        )
-                        logger.info("回退模式: 成功解析审查结果")
-
-                        if (
-                            review_result.passes_quality_check
-                            and review_result.confidence_score >= 0.7
-                        ):
-                            emit_researcher_trace(
-                                researcher_id,
-                                role,
-                                "review_result",
-                                status="pass_fallback",
-                                confidence=review_result.confidence_score,
-                                review_count=review_count + 1,
-                            )
-                            return Command(
-                                goto="compress_research",
-                                update={
-                                    "last_review_decision": "pass",
-                                    "review_count": review_count + 1,
-                                    "in_repair_mode": False,
-                                },
-                            )
-                        else:
-                            emit_researcher_trace(
-                                researcher_id,
-                                role,
-                                "review_result",
-                                status="fail_fallback",
-                                confidence=review_result.confidence_score,
-                                review_count=review_count + 1,
-                            )
-                            return handle_review_failure(review_result, **review_failure_context)
-                    except json.JSONDecodeError as json_e:
-                        logger.warning(f"回退模式: JSON对象解析失败: {json_e}")
-                else:
-                    logger.warning("回退模式: 未找到有效JSON对象")
-            elif hasattr(fallback_response, "content"):
-                response_str = str(fallback_response.content)
-                logger.debug(
-                    f"回退模式: 响应包含content属性，长度: {len(response_str)}"
-                )
-
-                json_str = extract_json_object_from_text(
-                    response_str, marker="passes_quality_check"
-                )
-
-                if json_str:
-                    try:
-                        logger.debug(f"回退模式: 尝试解析JSON对象")
-                        fallback_data = json.loads(json_str)
-                        review_result = ResearchReviewDecision(
-                            passes_quality_check=fallback_data.get(
-                                "passes_quality_check", True
-                            ),
-                            has_hallucination=fallback_data.get(
-                                "has_hallucination", False
-                            ),
-                            is_sufficient=fallback_data.get("is_sufficient", True),
-                            confidence_score=fallback_data.get("confidence_score", 0.8),
-                            feedback=fallback_data.get(
-                                "feedback", "Review completed via fallback parsing"
-                            ),
-                            specific_issues=fallback_data.get("specific_issues", []),
-                        )
-                        logger.info("回退模式: 成功解析审查结果")
-
-                        if (
-                            review_result.passes_quality_check
-                            and review_result.confidence_score >= 0.7
-                        ):
-                            emit_researcher_trace(
-                                researcher_id,
-                                role,
-                                "review_result",
-                                status="pass_fallback",
-                                confidence=review_result.confidence_score,
-                                review_count=review_count + 1,
-                            )
-                            return Command(
-                                goto="compress_research",
-                                update={
-                                    "last_review_decision": "pass",
-                                    "review_count": review_count + 1,
-                                    "in_repair_mode": False,
-                                },
-                            )
-                        else:
-                            emit_researcher_trace(
-                                researcher_id,
-                                role,
-                                "review_result",
-                                status="fail_fallback",
-                                confidence=review_result.confidence_score,
-                                review_count=review_count + 1,
-                            )
-                            return handle_review_failure(review_result, **review_failure_context)
-                    except json.JSONDecodeError as json_e:
-                        logger.warning(f"回退模式: JSON对象解析失败: {json_e}")
-                else:
-                    logger.warning("回退模式: 未找到有效JSON对象")
+                return handle_review_failure(review_result, **review_failure_context)
+            if isinstance(fallback_response, str) or hasattr(
+                fallback_response,
+                "content",
+            ):
+                logger.warning("回退模式: 未找到有效JSON对象")
             else:
                 logger.warning(f"回退模式: 未处理的响应类型 {type(fallback_response)}")
 

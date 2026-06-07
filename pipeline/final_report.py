@@ -76,6 +76,7 @@ from pipeline.final_report_fallback import (
     build_deterministic_report,
     build_deterministic_report_from_contract,
     build_heuristic_terminal_section,
+    prepare_fallback_report_output,
 )
 from pipeline.final_report_persistence import save_final_report_locally
 from pipeline.final_report_guardrails import build_structured_findings_guardrails
@@ -89,6 +90,7 @@ from pipeline.final_report_grounding import (
 )
 from pipeline.final_report_verification import (
     effective_minimum_body_chars,
+    run_report_verification_repairs,
     verify_current_report_output,
     verify_report_output,
 )
@@ -103,6 +105,10 @@ from pipeline.final_report_repair import (
     parse_section_supplements,
     prepare_length_repair_output,
     prepare_single_repair_output,
+    run_global_length_repair,
+    run_incremental_expansion,
+    run_monolithic_report_repair,
+    run_section_budget_repair,
     should_accept_length_repair,
 )
 from pipeline.final_report_sections import (
@@ -135,9 +141,8 @@ from report.contract import (
     build_report_plan,
     parse_report_contract_payload,
     report_contract_looks_misaligned,
-    should_allow_monolithic_report_repair,
     should_enter_evidence_gap_mode,
-    should_retry_with_monolithic_report,
+    should_run_monolithic_report_repair,
 )
 from report.rendering import (
     extract_report_sections,
@@ -152,9 +157,6 @@ from report.sections import (
     extract_tagged_block,
     identify_underfilled_report_sections,
     merge_section_cluster_packets_with_topics,
-)
-from report.verification import (
-    report_text_looks_like_failure,
 )
 from prompts.templates import (
     final_report_contract_prompt,
@@ -1062,19 +1064,14 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
                 enforce_reference_floor=used_parallel_report,
             )
 
-            parallel_acceptance_ratio = min(
-                0.35,
-                max(0.25, coverage_threshold * 0.45),
-            )
             active_contract_for_repair = last_report_contract or precomputed_report_contract or {}
-            if should_allow_monolithic_report_repair(
-                active_contract_for_repair
-            ) and should_retry_with_monolithic_report(
+            if should_run_monolithic_report_repair(
+                report_contract=active_contract_for_repair,
                 used_parallel_report=used_parallel_report,
                 hard_evidence_gap=hard_evidence_gap,
                 coverage_total=coverage_total,
                 coverage_ratio=coverage_ratio,
-                parallel_acceptance_ratio=parallel_acceptance_ratio,
+                coverage_threshold=coverage_threshold,
                 body_reference_count=body_reference_count,
                 minimum_body_references=minimum_body_references,
                 reference_line_count=len(reference_lines),
@@ -1087,59 +1084,28 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
                     minimum_body_references,
                 )
                 try:
-                    monolithic_prompt = build_base_prompt(findings)
-                    monolithic_report = await invoke_with_timeout_and_retries(
-                        lambda: configurable_model.with_config(writer_model_config).ainvoke(
-                            [HumanMessage(content=monolithic_prompt)]
-                        ),
-                        timeout_seconds=420,
-                        max_retries=0,
-                        log_label="最终报告整稿修复模型调用",
-                    )
-                    monolithic_raw_content = str(monolithic_report.content)
-                    monolithic_report_with_appendix = monolithic_raw_content
-                    (
-                        monolithic_coverage_ratio,
-                        monolithic_uncovered_clusters,
-                        monolithic_coverage_total,
-                        monolithic_covered_count,
-                        monolithic_body_reference_count,
-                        _,
-                    ) = measure_report_grounding(
-                        monolithic_raw_content,
+                    monolithic_result = await run_monolithic_report_repair(
+                        final_report_prompt=build_base_prompt(findings),
+                        configurable_model=configurable_model,
+                        writer_model_config=writer_model_config,
                         evidence_clusters=evidence_clusters,
                         citation_map=citation_map,
                         reference_lines=reference_lines,
-                    )
-                    (
-                        monolithic_report_with_appendix,
-                        monolithic_coverage_ratio,
-                        monolithic_uncovered_clusters,
-                        monolithic_coverage_total,
-                        monolithic_covered_count,
-                        monolithic_body_reference_count,
-                    ) = apply_report_grounding(
-                        monolithic_report_with_appendix,
-                        coverage_threshold_value=coverage_threshold,
-                        evidence_clusters=evidence_clusters,
-                        citation_map=citation_map,
-                        reference_lines=reference_lines,
+                        coverage_threshold=coverage_threshold,
                         coverage_matrix=coverage_matrix,
                         fact_lookup=fact_lookup,
-                        enforce_reference_floor=False,
+                        current_body_reference_count=body_reference_count,
+                        current_coverage_ratio=coverage_ratio,
                     )
-                    if (
-                        monolithic_body_reference_count > body_reference_count
-                        or monolithic_coverage_ratio > coverage_ratio
-                    ):
-                        report_with_appendix = monolithic_report_with_appendix
-                        final_report_raw_content = monolithic_raw_content
+                    if bool(monolithic_result["accepted"]):
+                        report_with_appendix = str(monolithic_result["report_with_appendix"])
+                        final_report_raw_content = str(monolithic_result["raw_content"])
                         used_parallel_report = False
-                        coverage_ratio = monolithic_coverage_ratio
-                        uncovered_clusters = monolithic_uncovered_clusters
-                        coverage_total = monolithic_coverage_total
-                        covered_count = monolithic_covered_count
-                        body_reference_count = monolithic_body_reference_count
+                        coverage_ratio = float(monolithic_result["coverage_ratio"])
+                        uncovered_clusters = list(monolithic_result["uncovered_clusters"])
+                        coverage_total = int(monolithic_result["coverage_total"])
+                        covered_count = int(monolithic_result["covered_count"])
+                        body_reference_count = int(monolithic_result["body_reference_count"])
                         logger.info(
                             "整稿修复优于并行稿，采用修复结果: ratio=%.2f covered=%d total=%d body_reference_count=%d",
                             coverage_ratio,
@@ -1151,9 +1117,9 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
                         logger.warning(
                             "整稿修复未优于并行稿，保留并行结果: parallel_ratio=%.2f monolithic_ratio=%.2f parallel_refs=%d monolithic_refs=%d",
                             coverage_ratio,
-                            monolithic_coverage_ratio,
+                            float(monolithic_result["coverage_ratio"]),
                             body_reference_count,
-                            monolithic_body_reference_count,
+                            int(monolithic_result["body_reference_count"]),
                         )
                 except Exception as monolithic_error:
                     logger.info(
@@ -1250,36 +1216,22 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
                         target_min_chars,
                     )
                     current_sections = extract_report_sections(final_report_content)
-                    section_repair_prompt, allowed_ids = build_section_budget_repair_prompt(
-                        current_body=current_body,
-                        underfilled_sections=underfilled_sections,
-                        rendered_sections=current_sections,
-                        section_evidence_packs_text=prompt_fields[
-                            "section_evidence_packs"
-                        ]["text"],
-                        structured_findings_guardrails=structured_findings_guardrails,
-                        reference_list=prompt_fields["reference_list"]["text"],
-                        model_name=configurable.final_report_model,
-                    )
                     try:
-                        section_repair = await invoke_with_timeout_and_retries(
-                            lambda: configurable_model.with_config(writer_model_config).ainvoke(
-                                [HumanMessage(content=section_repair_prompt)]
-                            ),
-                            timeout_seconds=420,
-                            max_retries=0,
-                            log_label="最终报告章节预算修复模型调用",
-                        )
-                        section_repair_text = str(
-                            getattr(section_repair, "content", section_repair) or ""
-                        ).strip()
-                        repair_result = apply_section_supplements_to_report_body(
+                        repair_result = await run_section_budget_repair(
                             current_body=current_body,
-                            supplement_text=section_repair_text,
-                            allowed_ids=allowed_ids,
+                            underfilled_sections=underfilled_sections,
+                            rendered_sections=current_sections,
+                            section_evidence_packs_text=prompt_fields[
+                                "section_evidence_packs"
+                            ]["text"],
+                            structured_findings_guardrails=structured_findings_guardrails,
+                            reference_list=prompt_fields["reference_list"]["text"],
+                            model_name=configurable.final_report_model,
+                            configurable_model=configurable_model,
+                            writer_model_config=writer_model_config,
                             reference_lines=reference_lines,
                         )
-                        if repair_result["supplements"]:
+                        if repair_result["changed"]:
                             final_report_content = str(repair_result["report_content"])
                         else:
                             logger.warning("最终报告章节预算修复未解析到有效补写内容")
@@ -1291,64 +1243,40 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
 
             # Optional expansion pass if the body is too short.
             if target_min_chars > 0 and expand_rounds > 0 and not used_deterministic_report:
-                for round_idx in range(expand_rounds):
-                    current_body, _ = split_sources_section(final_report_content)
-                    if len(current_body) >= target_min_chars:
-                        break
-
+                current_body, _ = split_sources_section(final_report_content)
+                if len(current_body) < target_min_chars:
                     logger.info(
-                        "最终报告正文偏短，启用扩写: current_chars=%d target_chars=%d round=%d/%d",
+                        "最终报告正文偏短，启用扩写: current_chars=%d target_chars=%d rounds=%d",
                         len(current_body),
                         target_min_chars,
-                        round_idx + 1,
                         expand_rounds,
                     )
-
-                    expand_prompt, allowed_ids = build_incremental_expansion_prompt(
-                        current_body=current_body,
+                try:
+                    expansion_result = await run_incremental_expansion(
+                        final_report_content=final_report_content,
                         target_min_chars=target_min_chars,
+                        expand_rounds=expand_rounds,
                         section_evidence_packs_text=prompt_fields[
                             "section_evidence_packs"
                         ]["text"],
                         structured_findings_guardrails=structured_findings_guardrails,
                         reference_list=prompt_fields["reference_list"]["text"],
                         model_name=configurable.final_report_model,
-                    )
-
-                    try:
-                        expanded = await invoke_with_timeout_and_retries(
-                            lambda: configurable_model.with_config(writer_model_config).ainvoke(
-                                [HumanMessage(content=expand_prompt)]
-                            ),
-                            timeout_seconds=600,
-                            max_retries=0,
-                            log_label=f"最终报告增量扩写模型调用[{round_idx + 1}/{expand_rounds}]",
-                        )
-                    except Exception as expand_error:
-                        logger.warning(
-                            "最终报告扩写失败，保留原始版本: %s",
-                            expand_error,
-                        )
-                        break
-
-                    expanded_text = str(
-                        getattr(expanded, "content", expanded) or ""
-                    ).strip()
-                    if not expanded_text:
-                        logger.warning("最终报告扩写返回空内容，停止扩写")
-                        break
-                    expansion_result = apply_section_supplements_to_report_body(
-                        current_body=current_body,
-                        supplement_text=expanded_text,
-                        allowed_ids=allowed_ids,
+                        configurable_model=configurable_model,
+                        writer_model_config=writer_model_config,
                         reference_lines=reference_lines,
                     )
-
-                    if not expansion_result["supplements"]:
+                    if expansion_result["changed"]:
+                        final_report_content = str(expansion_result["report_content"])
+                    elif expansion_result["stopped_reason"] == "empty_response":
+                        logger.warning("最终报告扩写返回空内容，停止扩写")
+                    elif expansion_result["stopped_reason"] == "no_valid_supplements":
                         logger.warning("最终报告增量扩写未解析到有效补充内容，停止扩写")
-                        break
-
-                    final_report_content = str(expansion_result["report_content"])
+                except Exception as expand_error:
+                    logger.warning(
+                        "最终报告扩写失败，保留原始版本: %s",
+                        expand_error,
+                    )
 
             if not used_deterministic_report:
                 body_before_reference_expansion, _ = split_sources_section(final_report_content)
@@ -1395,75 +1323,32 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
                 int(finalization_result["sources_section_line_count"]),
             )
             final_report_content = format_user_facing_report(final_report_content)
-            last_report_verification = current_report_verifier(
-                final_report_content,
-                last_report_contract or precomputed_report_contract,
-                rewrite_applied=False,
+            verification_repair_result = await run_report_verification_repairs(
+                final_report_content=final_report_content,
+                report_contract=last_report_contract or precomputed_report_contract,
+                current_report_verifier=current_report_verifier,
+                report_verifier_enabled=configurable.report_verifier_enabled,
+                final_report_allow_global_length_rewrite=(
+                    configurable.final_report_allow_global_length_rewrite
+                ),
+                final_report_single_repair=configurable.final_report_single_repair,
+                used_deterministic_report=used_deterministic_report,
+                target_min_chars=target_min_chars,
+                section_evidence_packs_text=prompt_fields["section_evidence_packs"][
+                    "text"
+                ],
+                structured_findings_guardrails=structured_findings_guardrails,
+                reference_list=prompt_fields["reference_list"]["text"],
+                model_name=configurable.final_report_model,
+                configurable_model=configurable_model,
+                writer_model_config=writer_model_config,
+                reference_lines=reference_lines,
+                repair_logger=logger,
             )
-            current_body_after_verification, _ = split_sources_section(final_report_content)
-            if (
-                configurable.final_report_allow_global_length_rewrite
-                and configurable.report_verifier_enabled
-                and not used_deterministic_report
-                and "report_body_below_min_chars"
-                in (last_report_verification.get("reasons") or [])
-            ):
-                logger.warning(
-                    "最终报告正文仍低于目标长度，启用整稿长度修复: current_chars=%d target_chars=%d",
-                    len(current_body_after_verification),
-                    target_min_chars,
-                )
-                length_repair_prompt = build_global_length_repair_prompt(
-                    final_report_content=final_report_content,
-                    target_min_chars=target_min_chars,
-                    section_evidence_packs_text=prompt_fields[
-                        "section_evidence_packs"
-                    ]["text"],
-                    structured_findings_guardrails=structured_findings_guardrails,
-                    reference_list=prompt_fields["reference_list"]["text"],
-                    model_name=configurable.final_report_model,
-                )
-                try:
-                    repaired_long_report = await invoke_with_timeout_and_retries(
-                        lambda: configurable_model.with_config(writer_model_config).ainvoke(
-                            [HumanMessage(content=length_repair_prompt)]
-                        ),
-                        timeout_seconds=420,
-                        max_retries=0,
-                        log_label="最终报告长度修复模型调用",
-                    )
-                    length_repair_result = prepare_length_repair_output(
-                        repaired_report_text=str(
-                            getattr(repaired_long_report, "content", repaired_long_report) or ""
-                        ),
-                        reference_lines=reference_lines,
-                        current_body=current_body_after_verification,
-                    )
-                    if bool(length_repair_result["accepted"]):
-                        final_report_content = str(length_repair_result["report_content"])
-                        last_report_verification = current_report_verifier(
-                            final_report_content,
-                            last_report_contract or precomputed_report_contract,
-                            rewrite_applied=True,
-                        )
-                except Exception as repair_error:
-                    logger.warning("最终报告长度修复失败，保留当前版本: %s", repair_error)
-            if (
-                not last_report_verification.get("passes", False)
-                and configurable.report_verifier_enabled
-                and configurable.final_report_single_repair
-            ):
-                single_repair_result = prepare_single_repair_output(
-                    final_report_content=final_report_content,
-                    reference_lines=reference_lines,
-                )
-                if bool(single_repair_result["changed"]):
-                    final_report_content = str(single_repair_result["report_content"])
-                    last_report_verification = current_report_verifier(
-                        final_report_content,
-                        last_report_contract or precomputed_report_contract,
-                        rewrite_applied=True,
-                    )
+            final_report_content = str(verification_repair_result["report_content"])
+            last_report_verification = dict(
+                verification_repair_result["report_verification"]
+            )
             report_urls_after = extract_urls_from_text(final_report_content)
             if report_urls_after:
                 logger.info(
@@ -1511,12 +1396,12 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
                     else "The writing stage timed out, so the text below falls back to a deterministic version that keeps only registered evidence."
                 ),
             )
-            if not report_text_looks_like_failure(fallback_report):
-                fallback_report = finalize_report_citations(
-                    ensure_sources_in_report(fallback_report, reference_lines),
-                    reference_lines,
-                )
-                fallback_report = format_user_facing_report(fallback_report)
+            fallback_report_output = prepare_fallback_report_output(
+                fallback_report=fallback_report,
+                reference_lines=reference_lines,
+            )
+            if fallback_report_output is not None:
+                fallback_report = fallback_report_output
                 try:
                     save_final_report_locally(fallback_report, state, configurable.output_directory, logger)
                 except Exception as error:
@@ -1621,12 +1506,12 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
                         else "The writer failed during generation, so this draft falls back to a deterministic version that keeps only registered evidence."
                     ),
                 )
-                if not report_text_looks_like_failure(fallback_report):
-                    fallback_report = finalize_report_citations(
-                        ensure_sources_in_report(fallback_report, reference_lines),
-                        reference_lines,
-                    )
-                    fallback_report = format_user_facing_report(fallback_report)
+                fallback_report_output = prepare_fallback_report_output(
+                    fallback_report=fallback_report,
+                    reference_lines=reference_lines,
+                )
+                if fallback_report_output is not None:
+                    fallback_report = fallback_report_output
                     try:
                         save_final_report_locally(fallback_report, state, configurable.output_directory, logger)
                     except Exception as error:
@@ -1670,12 +1555,12 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
         fallback_contract,
         note=evidence_gap_note,
     )
-    if not report_text_looks_like_failure(fallback_report):
-        fallback_report = finalize_report_citations(
-            ensure_sources_in_report(fallback_report, reference_lines),
-            reference_lines,
-        )
-        fallback_report = format_user_facing_report(fallback_report)
+    fallback_report_output = prepare_fallback_report_output(
+        fallback_report=fallback_report,
+        reference_lines=reference_lines,
+    )
+    if fallback_report_output is not None:
+        fallback_report = fallback_report_output
         try:
             save_final_report_locally(fallback_report, state, configurable.output_directory, logger)
         except Exception as error:

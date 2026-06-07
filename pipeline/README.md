@@ -20,16 +20,16 @@
 | `final_report_section_packets.py` | 章节 cluster packet 构建、排序和选择 |
 | `final_report_evidence_pack.py` | 章节本地 evidence pack 构建和 prompt 上下文包装 |
 | `final_report_section_enrichment.py` | 章节正文清洗、引用补齐和弱锚定 fallback |
-| `final_report_fallback.py` | 确定性报告构造、确定性报告 wrapper 和终端章节 fallback |
+| `final_report_fallback.py` | 确定性报告构造、确定性报告 wrapper、终端章节 fallback 和 fallback 输出定稿 |
 | `final_report_persistence.py` | 最终报告本地落盘 |
 | `final_report_guardrails.py` | 结构化发现 guardrails |
 | `final_report_grounding.py` | 来源覆盖、证据锚定度量、coverage grounding 补齐和章节引用补齐 |
-| `final_report_verification.py` | 报告校验 payload、当前上下文 wrapper 和 rewrite 标记 |
+| `final_report_verification.py` | 报告校验 payload、当前上下文 wrapper、rewrite 标记和校验后修复编排 |
 | `final_report_writer.py` | 报告写作模型调用适配 |
 | `final_report_orchestration.py` | 分章并行写作调度、章节失败 fallback 拼装 |
-| `final_report_repair.py` | 定稿补写/增量扩写/整稿长度修复 prompt 构造、章节补充解析过滤、正文回填、修复输出规范化和接受判断 |
+| `final_report_repair.py` | 定稿补写/增量扩写/整稿长度修复/整稿证据修复 prompt 构造、模型调用编排、章节补充解析过滤、正文回填、修复输出规范化和接受判断 |
 | `final_report_finalization.py` | 定稿清洗、无效引用处理、参考资料补齐和引用统计 |
 
 ## 后续拆分
 
-`final_report.py` 仍是当前最大的 pipeline 文件。分章并行写作 orchestration、补写/扩写/长度修复 prompt 构造、解析、正文回填、单次/长度修复输出规范化、接受判断和定稿清洗已分离，继续整理时优先拆定稿 repair / expansion 模型调用编排，但主图节点仍保持 `final_report_generation` 不变。
+`final_report.py` 仍是当前最大的 pipeline 文件。分章并行写作 orchestration、补写/扩写/长度修复/整稿证据修复 prompt 构造、模型调用编排、解析、正文回填、单次/长度修复输出规范化、接受判断、monolithic repair 判定、校验后修复编排、定稿清洗和 fallback 输出定稿已分离。后续可继续压缩主节点的状态装配和异常 fallback，但主图节点仍保持 `final_report_generation` 不变。

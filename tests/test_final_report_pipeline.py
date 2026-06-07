@@ -11,6 +11,8 @@ from pipeline.final_report_sections import resolve_section_attempt_plan
 from pipeline.final_report_prompting import build_section_generation_prompt
 from pipeline.final_report_orchestration import generate_parallel_report_from_contract
 from pipeline.final_report_finalization import finalize_report_for_verification
+from pipeline.final_report_fallback import prepare_fallback_report_output
+from pipeline.final_report_verification import run_report_verification_repairs
 from pipeline.final_report_repair import (
     apply_section_supplements_to_report_body,
     build_global_length_repair_prompt,
@@ -19,6 +21,10 @@ from pipeline.final_report_repair import (
     parse_section_supplements,
     prepare_length_repair_output,
     prepare_single_repair_output,
+    run_global_length_repair,
+    run_incremental_expansion,
+    run_monolithic_report_repair,
+    run_section_budget_repair,
     should_accept_length_repair,
 )
 
@@ -443,6 +449,26 @@ def test_finalize_report_for_verification_cleans_refs_and_returns_metrics() -> N
     assert result["sources_section_line_count"] == 1
 
 
+def test_prepare_fallback_report_output_formats_valid_fallback() -> None:
+    report = prepare_fallback_report_output(
+        fallback_report="# 固态电池研究报告\n\n## 1. 执行摘要\n\n回退正文[1]。",
+        reference_lines=["[1] Example - https://example.com"],
+    )
+
+    assert report is not None
+    assert "## 参考资料" in report
+    assert "[1] Example - https://example.com" in report
+
+
+def test_prepare_fallback_report_output_rejects_failure_placeholder() -> None:
+    report = prepare_fallback_report_output(
+        fallback_report="Error generating final report: boom",
+        reference_lines=["[1] Example - https://example.com"],
+    )
+
+    assert report is None
+
+
 def test_build_section_budget_repair_prompt_returns_prompt_and_allowed_ids() -> None:
     prompt, allowed_ids = build_section_budget_repair_prompt(
         current_body="## 1. 执行摘要\n\n当前正文[1]。",
@@ -499,6 +525,295 @@ def test_build_incremental_expansion_prompt_returns_prompt_and_allowed_ids() -> 
     assert "当前摘要[1]" in prompt
     assert "风险证据[1]" in prompt
     assert "禁止新增 URL" in prompt
+
+
+class FakeReportResponse:
+    def __init__(self, content: str) -> None:
+        self.content = content
+
+
+class FakeReportModel:
+    def __init__(self, content: str) -> None:
+        self.content = content
+        self.configs: list[dict] = []
+
+    def with_config(self, config: dict):
+        self.configs.append(config)
+        return self
+
+    async def ainvoke(self, messages):
+        return FakeReportResponse(self.content)
+
+
+@pytest.mark.asyncio
+async def test_run_section_budget_repair_applies_valid_supplement(monkeypatch) -> None:
+    async def fake_invoke(call_factory, **kwargs):
+        return await call_factory()
+
+    monkeypatch.setattr(
+        "pipeline.final_report_repair.invoke_with_timeout_and_retries",
+        fake_invoke,
+    )
+    model = FakeReportModel(
+        """
+<SUPPLEMENTS>
+<SUPPLEMENT id="section-2">
+补写正文继续解释证据边界[1]。
+</SUPPLEMENT>
+</SUPPLEMENTS>
+"""
+    )
+
+    result = await run_section_budget_repair(
+        current_body=(
+            '# 固态电池研究报告 <a id="section-1"></a>\n\n'
+            '## 1. 执行摘要 <a id="section-2"></a>\n\n'
+            '当前摘要[1]。'
+        ),
+        underfilled_sections=[
+            {
+                "anchor": "section-2",
+                "title": "1. 执行摘要",
+                "body_chars": 20,
+                "target_chars": 600,
+                "shortfall_chars": 580,
+            }
+        ],
+        rendered_sections=[
+            {"anchor": "section-2", "title": "1. 执行摘要", "body": "当前摘要[1]。"}
+        ],
+        section_evidence_packs_text="- 证据[1]",
+        structured_findings_guardrails="禁止新增 URL",
+        reference_list="[1] Example - https://example.com",
+        model_name="gpt-4o-mini",
+        configurable_model=model,
+        writer_model_config={"model": "fake"},
+        reference_lines=["[1] Example - https://example.com"],
+    )
+
+    assert result["changed"] is True
+    assert "补写正文继续解释证据边界[1]" in result["report_content"]
+    assert result["supplements"] == {"section-2": "补写正文继续解释证据边界[1]。"}
+    assert model.configs == [{"model": "fake"}]
+
+
+@pytest.mark.asyncio
+async def test_run_incremental_expansion_applies_first_valid_round(monkeypatch) -> None:
+    async def fake_invoke(call_factory, **kwargs):
+        return await call_factory()
+
+    monkeypatch.setattr(
+        "pipeline.final_report_repair.invoke_with_timeout_and_retries",
+        fake_invoke,
+    )
+    model = FakeReportModel(
+        """
+<SUPPLEMENTS>
+<SUPPLEMENT id="section-2">
+扩写正文继续说明机制和边界[1]。
+</SUPPLEMENT>
+</SUPPLEMENTS>
+"""
+    )
+
+    result = await run_incremental_expansion(
+        final_report_content=(
+            '## 1. 执行摘要 <a id="section-2"></a>\n\n'
+            '当前摘要[1]。\n\n'
+            '## 参考资料\n\n[1] Example - https://example.com'
+        ),
+        target_min_chars=2000,
+        expand_rounds=1,
+        section_evidence_packs_text="- 证据[1]",
+        structured_findings_guardrails="禁止新增 URL",
+        reference_list="[1] Example - https://example.com",
+        model_name="gpt-4o-mini",
+        configurable_model=model,
+        writer_model_config={"model": "fake"},
+        reference_lines=["[1] Example - https://example.com"],
+    )
+
+    assert result["changed"] is True
+    assert result["rounds_completed"] == 1
+    assert "扩写正文继续说明机制和边界[1]" in result["report_content"]
+
+
+@pytest.mark.asyncio
+async def test_run_global_length_repair_accepts_longer_rewrite(monkeypatch) -> None:
+    async def fake_invoke(call_factory, **kwargs):
+        return await call_factory()
+
+    monkeypatch.setattr(
+        "pipeline.final_report_repair.invoke_with_timeout_and_retries",
+        fake_invoke,
+    )
+    model = FakeReportModel("# 固态电池研究报告\n\n" + ("更长正文[1]。" * 12))
+
+    result = await run_global_length_repair(
+        final_report_content="# 固态电池研究报告\n\n短正文[1]。",
+        target_min_chars=1200,
+        section_evidence_packs_text="- 证据[1]",
+        structured_findings_guardrails="禁止新增 URL",
+        reference_list="[1] Example - https://example.com",
+        model_name="gpt-4o-mini",
+        configurable_model=model,
+        writer_model_config={"model": "fake"},
+        reference_lines=["[1] Example - https://example.com"],
+        current_body="短正文[1]。",
+    )
+
+    assert result["changed"] is True
+    assert result["accepted"] is True
+    assert "更长正文[1]" in result["report_content"]
+
+
+@pytest.mark.asyncio
+async def test_run_monolithic_report_repair_accepts_stronger_grounding(monkeypatch) -> None:
+    async def fake_invoke(call_factory, **kwargs):
+        return await call_factory()
+
+    def fake_measure_report_grounding(report_text: str, **kwargs):
+        assert "整稿修复正文[1][2]" in report_text
+        return (0.9, [], 10, 9, 2, 2)
+
+    def fake_apply_report_grounding(report_text: str, **kwargs):
+        assert kwargs["enforce_reference_floor"] is False
+        return (report_text + "\n\n## 参考资料\n\n[1] Example", 0.9, [], 10, 9, 2)
+
+    monkeypatch.setattr(
+        "pipeline.final_report_repair.invoke_with_timeout_and_retries",
+        fake_invoke,
+    )
+    monkeypatch.setattr(
+        "pipeline.final_report_repair.measure_report_grounding",
+        fake_measure_report_grounding,
+    )
+    monkeypatch.setattr(
+        "pipeline.final_report_repair.apply_report_grounding",
+        fake_apply_report_grounding,
+    )
+    model = FakeReportModel("整稿修复正文[1][2]。")
+
+    result = await run_monolithic_report_repair(
+        final_report_prompt="请整稿修复",
+        configurable_model=model,
+        writer_model_config={"model": "fake"},
+        evidence_clusters=[{"cluster_id": "c1"}],
+        citation_map={},
+        reference_lines=["[1] Example"],
+        coverage_threshold=0.8,
+        coverage_matrix={},
+        fact_lookup={},
+        current_body_reference_count=0,
+        current_coverage_ratio=0.2,
+    )
+
+    assert result["accepted"] is True
+    assert result["raw_content"] == "整稿修复正文[1][2]。"
+    assert result["report_with_appendix"].endswith("[1] Example")
+    assert result["coverage_ratio"] == 0.9
+    assert result["body_reference_count"] == 2
+    assert model.configs == [{"model": "fake"}]
+
+
+@pytest.mark.asyncio
+async def test_run_report_verification_repairs_applies_global_length_repair(monkeypatch) -> None:
+    calls: list[tuple[str, bool]] = []
+
+    def verifier(report_text: str, report_contract: dict, *, rewrite_applied: bool):
+        calls.append((report_text, rewrite_applied))
+        if rewrite_applied:
+            return {"passes": True, "reasons": [], "rewrite_applied": True}
+        return {
+            "passes": False,
+            "reasons": ["report_body_below_min_chars"],
+            "rewrite_applied": False,
+        }
+
+    async def fake_run_global_length_repair(**kwargs):
+        assert kwargs["current_body"] == "短正文[1]。"
+        return {
+            "changed": True,
+            "accepted": True,
+            "report_content": "更长正文[1]。\n\n## 参考资料\n\n[1] Example",
+            "body": "更长正文[1]。",
+        }
+
+    monkeypatch.setattr(
+        "pipeline.final_report_verification.run_global_length_repair",
+        fake_run_global_length_repair,
+    )
+
+    result = await run_report_verification_repairs(
+        final_report_content="短正文[1]。\n\n## 参考资料\n\n[1] Example",
+        report_contract={"target_min_chars": 1000},
+        current_report_verifier=verifier,
+        report_verifier_enabled=True,
+        final_report_allow_global_length_rewrite=True,
+        final_report_single_repair=True,
+        used_deterministic_report=False,
+        target_min_chars=1000,
+        section_evidence_packs_text="- 证据[1]",
+        structured_findings_guardrails="禁止新增 URL",
+        reference_list="[1] Example",
+        model_name="gpt-4o-mini",
+        configurable_model=FakeReportModel("unused"),
+        writer_model_config={"model": "fake"},
+        reference_lines=["[1] Example"],
+    )
+
+    assert result["report_content"].startswith("更长正文[1]")
+    assert result["report_verification"]["passes"] is True
+    assert calls == [
+        ("短正文[1]。\n\n## 参考资料\n\n[1] Example", False),
+        ("更长正文[1]。\n\n## 参考资料\n\n[1] Example", True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_run_report_verification_repairs_applies_single_repair(monkeypatch) -> None:
+    calls: list[tuple[str, bool]] = []
+
+    def verifier(report_text: str, report_contract: dict, *, rewrite_applied: bool):
+        calls.append((report_text, rewrite_applied))
+        if rewrite_applied:
+            return {"passes": True, "reasons": [], "rewrite_applied": True}
+        return {
+            "passes": False,
+            "reasons": ["invalid_reference_markers"],
+            "rewrite_applied": False,
+        }
+
+    def fake_prepare_single_repair_output(**kwargs):
+        assert kwargs["final_report_content"] == "正文[bad]。"
+        return {"changed": True, "report_content": "正文[1]。"}
+
+    monkeypatch.setattr(
+        "pipeline.final_report_verification.prepare_single_repair_output",
+        fake_prepare_single_repair_output,
+    )
+
+    result = await run_report_verification_repairs(
+        final_report_content="正文[bad]。",
+        report_contract={},
+        current_report_verifier=verifier,
+        report_verifier_enabled=True,
+        final_report_allow_global_length_rewrite=False,
+        final_report_single_repair=True,
+        used_deterministic_report=False,
+        target_min_chars=0,
+        section_evidence_packs_text="",
+        structured_findings_guardrails="",
+        reference_list="",
+        model_name="gpt-4o-mini",
+        configurable_model=FakeReportModel("unused"),
+        writer_model_config={},
+        reference_lines=["[1] Example"],
+    )
+
+    assert result["report_content"] == "正文[1]。"
+    assert result["report_verification"]["passes"] is True
+    assert calls == [("正文[bad]。", False), ("正文[1]。", True)]
 
 
 @pytest.mark.asyncio

@@ -4,13 +4,21 @@ from __future__ import annotations
 
 
 def test_core_utility_facades_expose_existing_helpers() -> None:
-    from core import mcp_clients, model_clients, search_clients, shared_utils, token_utils
+    from core import (
+        mcp_clients,
+        model_clients,
+        search_clients,
+        shared_utils,
+        token_utils,
+        tool_registry,
+    )
     from core import utils
 
     assert shared_utils.safe_ratio is utils.safe_ratio
     assert shared_utils.extract_json_object_from_text is utils.extract_json_object_from_text
     assert search_clients.tavily_search is utils.tavily_search
-    assert search_clients.get_all_tools is utils.get_all_tools
+    assert tool_registry.get_all_tools is utils.get_all_tools
+    assert search_clients.get_all_tools is tool_registry.get_all_tools
     assert model_clients.invoke_with_timeout_and_retries is utils.invoke_with_timeout_and_retries
     assert model_clients.get_api_key_for_model is utils.get_api_key_for_model
     assert token_utils.count_tokens is utils.count_tokens
@@ -79,6 +87,12 @@ def test_mcp_helpers_are_defined_in_mcp_clients_module() -> None:
     assert mcp_clients.fetch_tokens.__module__ == "core.mcp_clients"
     assert mcp_clients.load_mcp_tools.__module__ == "core.mcp_clients"
     assert mcp_clients.wrap_mcp_authenticate_tool.__module__ == "core.mcp_clients"
+
+
+def test_tool_registry_helpers_are_defined_in_tool_registry_module() -> None:
+    from core import tool_registry
+
+    assert tool_registry.get_all_tools.__module__ == "core.tool_registry"
 
 
 def test_tool_protocol_helpers_are_defined_in_tool_protocol_module() -> None:

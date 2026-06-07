@@ -10,8 +10,11 @@
 | `researcher_module.py` | 研究员子图装配和主循环节点 |
 | `researcher_loop.py` | 研究员主循环预算、raw notes、重试、搜索观察 trace 与工具输出截断 helper |
 | `researcher_planning.py` | 研究员主题子问题和查询变体规划 helper |
+| `researcher_prompting.py` | 研究员主 prompt、completion gate、模型配置和工具绑定模型装配 |
+| `researcher_response.py` | 研究员模型响应的文本工具调用解析、LLM 抽取 fallback 和 invalid_tool_calls 恢复 |
+| `researcher_routing.py` | 研究员模型超时、no-tool-calls、完成态、修复预算耗尽等路由决策 helper |
 | `researcher_tools.py` | 研究员工具过滤、工具提示块、安全执行 |
-| `researcher_review.py` | 研究质量 review schema、来源/维度/价值评分和失败路由 helper |
+| `researcher_review.py` | 研究质量 review schema、审查 prompt/上下文构造、模型配置、fallback 解析、来源/维度/价值评分和失败路由 helper |
 | `researcher_compression.py` | 研究结果压缩、局部 evidence 抽取、map-reduce 合并 |
 | `researcher_trace.py` | 研究员 trace 上下文和 `TRACE_RESEARCHER` / `TRACE_TOOL_CALL` 输出 |
 | `research_plan_module.py` | 将 brief 转成结构化研究计划 |

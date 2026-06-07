@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from core.model_clients import get_api_key_for_model
-from core.utils import compute_compact_fact_limit
+from evidence.extraction_guards import compute_compact_fact_limit
 
 
 @dataclass(frozen=True)

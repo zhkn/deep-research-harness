@@ -1,13 +1,19 @@
 """Researcher review heuristics and quality score helpers."""
 
+import json
 import logging
 import re
 from datetime import datetime
 from typing import Any, List, Literal
 
-from langchain_core.messages import SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from pydantic import BaseModel, Field
+
+from core.configuration import Configuration
+from core.model_clients import get_api_key_for_model
+from core.shared_utils import extract_json_object_from_text
 
 logger = logging.getLogger("DeepResearch")
 
@@ -58,6 +64,269 @@ class ResearchReviewDecision(BaseModel):
     )
     specific_issues: List[str] = Field(
         description="List of specific issues identified (e.g., 'hallucination detected in paragraph 3')"
+    )
+
+
+def build_review_prompt(
+    *,
+    research_topic: str,
+    researcher_id: str,
+    review_count: int,
+    max_attempts: int,
+) -> str:
+    """构建研究质量审查系统提示词。
+
+    Build the system prompt used by the research quality reviewer.
+    """
+    review_prompt = """你是一名研究质量审查员，负责评估研究内容的质量和完整性。
+
+你的工作是评估研究员生成的研究内容是否满足质量标准，并决定是否需要重新进行研究。
+你需要检查：
+1. 幻觉检测 - 内容是否包含无依据的编造信息
+2. 内容充分性 - 是否足以回答研究问题
+3. 证据质量 - 声明是否有工具调用结果支持
+
+<Research Context>
+研究主题：{research_topic}
+研究员ID：{researcher_id}
+当前是第 {review_count} 次审查（最多 {max_attempts} 次）
+</Research Context>
+
+<Evaluation Criteria>
+
+**1. 幻觉检测**
+- 检查是否有无证据支持的声明
+- 验证所有声称的事实是否有工具调用结果支持
+- 识别编造的URL或来源
+- 检测数值不一致或矛盾
+
+**2. 内容充分性**
+- 评估是否充分回答了研究问题
+- 检查是否遗漏关键信息
+- 评估研究深度和完整性
+- 检查是否覆盖至少4个关键分析维度（可按主题自适配）
+ - **信息缺口说明**：若研究员已明确列出检索范围并说明“无公开资料/未检索到”，可视为尽责完成该子任务，不因缺失而直接判定不通过
+
+**3. 来源引用**
+- 验证所有引用是否真实存在
+- 无 URL 的内部数据可用 [Internal Data]
+- 确保没有编造虚假URL
+
+</Evaluation Criteria>
+
+<Decision Guidelines>
+
+**通过审查的情况（passes_quality_check = True）**：
+- 无明显幻觉
+- 内容充分回答了研究问题
+- 所有重要声明都有证据支持
+- 来源引用正确且真实
+- confidence_score >= 0.7
+ - **若明确声明“无公开资料”且列出检索范围与来源，也可通过审查（但需在反馈中标注信息缺口）**
+
+**未通过审查的情况（passes_quality_check = False）**：
+- 检测到幻觉或编造信息
+- 内容严重不足以回答问题
+- 缺少关键信息
+- 来源引用错误或虚构
+- confidence_score < 0.7
+
+**补充说明（公开信息缺失）**：
+- 若研究员已明确说明检索范围、来源类型与缺失项，**不得**仅因公开信息缺失而判定不通过。
+- 仅当研究员编造事实、隐瞒缺失或编造来源时，才可据此判定不通过。
+
+</Decision Guidelines>
+
+<Output Requirements>
+请严格遵守以下要求：
+1. 禁止调用任何工具或函数
+2. 禁止输出 functions 或 tool_calls 相关格式
+3. 只输出一个JSON对象，不要添加多余文字或代码块
+</Output Requirements>
+
+ 请以JSON格式返回评估结果，包含以下字段：
+{{
+    "passes_quality_check": boolean,
+    "has_hallucination": boolean,
+    "is_sufficient": boolean,
+    "confidence_score": float (0.0-1.0),
+    "feedback": "详细反馈说明",
+    "specific_issues": ["具体问题1", "具体问题2"]
+}}
+ """
+    return review_prompt.format(
+        research_topic=research_topic,
+        researcher_id=researcher_id,
+        review_count=review_count,
+        max_attempts=max_attempts,
+    )
+
+
+def build_review_messages(
+    *,
+    researcher_messages: list[Any],
+    research_topic: str,
+    researcher_id: str,
+    review_count: int,
+    max_attempts: int,
+) -> tuple[list[SystemMessage | HumanMessage], int, int]:
+    """构建审查模型输入消息和自动质量指标。
+
+    Build review model messages plus source and dimension metrics.
+    """
+    review_context_lines = []
+    for msg in researcher_messages:
+        if isinstance(msg, ToolMessage):
+            tool_name = getattr(msg, "name", "tool")
+            if tool_name == "think_tool":
+                continue
+            sanitized_content = sanitize_review_content(str(msg.content))
+            review_context_lines.append(f"[Tool:{tool_name}] {sanitized_content}")
+        elif isinstance(msg, AIMessage):
+            sanitized_content = sanitize_review_content(str(msg.content))
+            review_context_lines.append(f"[AI] {sanitized_content}")
+        elif isinstance(msg, HumanMessage):
+            review_context_lines.append(f"[Human] {str(msg.content)}")
+        elif isinstance(msg, SystemMessage):
+            review_context_lines.append(f"[System] {str(msg.content)}")
+        else:
+            sanitized_content = sanitize_review_content(str(msg))
+            review_context_lines.append(sanitized_content)
+
+    review_context = "\n".join(review_context_lines).strip()
+    if not review_context:
+        review_context = "无研究内容可供审查。"
+
+    independent_sources = extract_independent_sources_from_messages(researcher_messages)
+    estimated_dimensions = estimate_dimension_coverage(review_context)
+    source_count = len(independent_sources)
+
+    review_context = (
+        f"{review_context}\n\n"
+        "<Auto Quality Metrics>\n"
+        f"- independent_sources_count: {source_count}\n"
+        f"- estimated_dimension_coverage: {estimated_dimensions}\n"
+        "- target_independent_sources_per_key_conclusion: >= 2\n"
+        "- target_dimensions: >= 4\n"
+        "</Auto Quality Metrics>"
+    )
+
+    return (
+        [
+            SystemMessage(
+                content=build_review_prompt(
+                    research_topic=research_topic,
+                    researcher_id=researcher_id,
+                    review_count=review_count,
+                    max_attempts=max_attempts,
+                )
+            ),
+            HumanMessage(content=f"<Research Notes>\n{review_context}\n</Research Notes>"),
+        ],
+        source_count,
+        estimated_dimensions,
+    )
+
+
+def build_review_model_config(
+    configurable: Configuration,
+    config: RunnableConfig,
+) -> dict[str, Any]:
+    """构建审查模型运行配置。
+
+    Build runtime config for the review model call.
+    """
+    return {
+        "model": configurable.research_model,
+        "max_tokens": configurable.research_model_max_tokens,
+        "api_key": get_api_key_for_model(configurable.research_model, config),
+        "tags": ["langsmith:nostream"],
+        "streaming": False,
+        "temperature": 0.1,
+    }
+
+
+def build_structured_review_model(
+    *,
+    configurable_model: Any,
+    configurable: Configuration,
+    config: RunnableConfig,
+) -> Any:
+    """装配结构化研究审查模型。
+
+    Assemble the structured research review model.
+    """
+    return (
+        configurable_model.with_structured_output(ResearchReviewDecision)
+        .with_retry(stop_after_attempt=configurable.max_structured_output_retries)
+        .with_config(build_review_model_config(configurable, config))
+    )
+
+
+def build_review_failure_context(
+    *,
+    review_count: int,
+    max_attempts: int,
+    in_repair_mode: bool,
+    main_budget_exhausted: bool,
+    repair_tool_calls_used: int,
+    max_repair_tool_calls: int,
+    configurable: Configuration,
+    researcher_id: str,
+) -> dict[str, Any]:
+    """构建审查失败路由所需上下文。
+
+    Build routing context for failed review decisions.
+    """
+    return {
+        "review_count": review_count,
+        "max_attempts": max_attempts,
+        "in_repair_mode": in_repair_mode,
+        "main_budget_exhausted": main_budget_exhausted,
+        "repair_tool_calls_used": repair_tool_calls_used,
+        "max_repair_tool_calls": max_repair_tool_calls,
+        "preserve_failed_research": configurable.preserve_failed_research,
+        "researcher_id": researcher_id,
+    }
+
+
+def parse_review_decision_from_fallback_response(
+    fallback_response: Any,
+) -> ResearchReviewDecision | None:
+    """从非结构化 fallback 响应中解析研究审查结果。
+
+    Parse a research review decision from an unstructured fallback response.
+    """
+    if isinstance(fallback_response, str):
+        response_str = fallback_response
+    elif hasattr(fallback_response, "content"):
+        response_str = str(fallback_response.content)
+    else:
+        return None
+
+    json_str = extract_json_object_from_text(
+        response_str,
+        marker="passes_quality_check",
+    )
+    if not json_str:
+        return None
+
+    try:
+        fallback_data = json.loads(json_str)
+    except json.JSONDecodeError as exc:
+        logger.warning("回退模式: JSON对象解析失败: %s", exc)
+        return None
+
+    return ResearchReviewDecision(
+        passes_quality_check=fallback_data.get("passes_quality_check", True),
+        has_hallucination=fallback_data.get("has_hallucination", False),
+        is_sufficient=fallback_data.get("is_sufficient", True),
+        confidence_score=fallback_data.get("confidence_score", 0.8),
+        feedback=fallback_data.get(
+            "feedback",
+            "Review completed via fallback parsing",
+        ),
+        specific_issues=fallback_data.get("specific_issues", []),
     )
 
 
@@ -328,10 +597,16 @@ def handle_review_failure(
 __all__ = [
     "ResearchReviewDecision",
     "build_professional_quality_block",
+    "build_review_failure_context",
+    "build_review_messages",
+    "build_review_model_config",
+    "build_review_prompt",
+    "build_structured_review_model",
     "estimate_dimension_coverage",
     "estimate_research_value_score",
     "extract_independent_sources_from_messages",
     "extract_urls_from_text",
     "handle_review_failure",
+    "parse_review_decision_from_fallback_response",
     "sanitize_review_content",
 ]

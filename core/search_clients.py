@@ -1295,13 +1295,13 @@ async def get_search_tool(search_api: SearchAPI):
 
 
 def __getattr__(name: str) -> Any:
-    """Resolve not-yet-migrated search helpers from the legacy compatibility module."""
+    """Resolve compatibility exports that no longer live in this module."""
     if name not in _LEGACY_EXPORTS:
         raise AttributeError(f"module 'core.search_clients' has no attribute {name!r}")
 
-    from core import utils
+    from core.tool_registry import get_all_tools
 
-    return getattr(utils, name)
+    return get_all_tools
 
 
 __all__ = [

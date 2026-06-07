@@ -2,14 +2,14 @@
 
 import pytest
 
-from core.utils import (
+from core.model_clients import invoke_with_timeout_and_retries
+from core.shared_utils import load_json_relaxed
+from evidence.extraction_guards import (
     compute_compact_fact_limit,
     compute_fact_extraction_chunk_budget,
     compute_safe_evidence_chunk_tokens,
     compute_safe_fact_limit,
     extract_partial_array_objects,
-    invoke_with_timeout_and_retries,
-    load_json_relaxed,
     sanitize_text_for_evidence_extraction,
 )
 from core.tool_protocol import normalize_search_tool_args

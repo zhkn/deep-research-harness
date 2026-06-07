@@ -10,6 +10,7 @@ from . import (
     search_clients,
     shared_utils,
     token_utils,
+    tool_registry,
     tool_protocol,
 )
 
@@ -28,5 +29,6 @@ __all__ = [
     "search_clients",
     "shared_utils",
     "token_utils",
+    "tool_registry",
     "tool_protocol",
 ]
