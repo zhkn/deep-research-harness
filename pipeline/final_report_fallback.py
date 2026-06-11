@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
+
+from langchain_core.messages import AIMessage
 
 from pipeline.final_report_grounding import ensure_sources_in_report
 from pipeline.final_report_section_packets import resolve_section_cluster_packets
@@ -16,8 +19,122 @@ from pipeline.final_report_sources import (
     finalize_report_citations,
 )
 from pipeline.final_report_text import contains_chinese
+from pipeline.final_report_state import build_failure_report_update
 from report.rendering import format_user_facing_report, render_report_markdown
 from report.verification import report_text_looks_like_failure
+
+logger = logging.getLogger("DeepResearch")
+LocalEvidencePackBuilder = Callable[..., str]
+FallbackContractBuilder = Callable[[str, list[str], int], dict[str, Any]]
+DeterministicReportBuilder = Callable[..., str]
+
+
+def build_fallback_report_update(
+    *,
+    fallback_report: str,
+    fallback_contract: dict[str, Any],
+    reference_lines: list[str],
+    state: dict[str, Any],
+    output_directory: str,
+    report_verifier: Callable[[str, dict[str, Any]], Any],
+    report_plan: dict[str, Any] | None,
+    report_plan_builder: Callable[[dict[str, Any]], dict[str, Any]],
+    cleared_state: dict[str, Any],
+    report_saver: Callable[[str, dict[str, Any], str, logging.Logger], None],
+    update_logger: logging.Logger | None = None,
+) -> dict[str, Any] | None:
+    """Build the node update for a valid deterministic fallback report.
+
+    为有效的确定性回退报告构造 final_report_generation 节点返回状态。
+    """
+
+    fallback_report_output = prepare_fallback_report_output(
+        fallback_report=fallback_report,
+        reference_lines=reference_lines,
+    )
+    if fallback_report_output is None:
+        return None
+
+    active_logger = update_logger or logger
+    try:
+        report_saver(fallback_report_output, state, output_directory, active_logger)
+    except Exception as error:
+        active_logger.error("保存回退报告失败: %s", error)
+
+    return {
+        "final_report": fallback_report_output,
+        "report_verification": report_verifier(
+            fallback_report_output,
+            fallback_contract,
+        ),
+        "report_contract": fallback_contract,
+        "report_plan": report_plan or report_plan_builder(fallback_contract),
+        "messages": [AIMessage(content=fallback_report_output)],
+        **cleared_state,
+    }
+
+
+def build_deterministic_fallback_result(
+    *,
+    state: dict[str, Any],
+    section_titles: list[str],
+    min_chars: int,
+    existing_contract: dict[str, Any] | None,
+    fallback_contract_builder: FallbackContractBuilder,
+    deterministic_report_builder: DeterministicReportBuilder,
+    fallback_note: str,
+    reference_lines: list[str],
+    output_directory: str,
+    report_verifier: Callable[[str, dict[str, Any]], Any],
+    report_plan: dict[str, Any] | None,
+    report_plan_builder: Callable[[dict[str, Any]], dict[str, Any]],
+    cleared_state: dict[str, Any],
+    report_saver: Callable[[str, dict[str, Any], str, logging.Logger], None],
+    failure_final_report_content: str,
+    failure_message_content: str,
+    verification_mode: str,
+    verification_reasons: list[str],
+    update_logger: logging.Logger | None = None,
+) -> dict[str, Any]:
+    """Build a deterministic fallback update or the matching failure state.
+
+    生成确定性回退报告状态；若回退报告无效，则返回对应失败状态。
+    """
+
+    fallback_contract = existing_contract or fallback_contract_builder(
+        str(state.get("research_brief", "") or ""),
+        section_titles,
+        min_chars,
+    )
+    fallback_report = deterministic_report_builder(
+        fallback_contract,
+        note=fallback_note,
+    )
+    fallback_update = build_fallback_report_update(
+        fallback_report=fallback_report,
+        fallback_contract=fallback_contract,
+        reference_lines=reference_lines,
+        state=state,
+        output_directory=output_directory,
+        report_verifier=report_verifier,
+        report_plan=report_plan,
+        report_plan_builder=report_plan_builder,
+        cleared_state=cleared_state,
+        report_saver=report_saver,
+        update_logger=update_logger,
+    )
+    if fallback_update is not None:
+        return fallback_update
+    return build_failure_report_update(
+        final_report_content=failure_final_report_content,
+        message_content=failure_message_content,
+        cleared_state=cleared_state,
+        report_contract=fallback_contract,
+        report_plan=report_plan,
+        report_plan_builder=report_plan_builder,
+        verification_mode=verification_mode,
+        verification_reasons=verification_reasons,
+    )
 
 
 def prepare_fallback_report_output(
@@ -111,7 +228,7 @@ def build_heuristic_terminal_section(
 def build_deterministic_report_from_contract(
     contract: dict[str, Any],
     *,
-    local_evidence_pack_builder: Callable[[dict[str, Any], bool], str],
+    local_evidence_pack_builder: LocalEvidencePackBuilder,
     hard_evidence_gap: bool,
     reference_lines: list[str],
     section_cluster_packets: dict[str, list[dict[str, Any]]],
@@ -126,7 +243,7 @@ def build_deterministic_report_from_contract(
     report_title = str(contract.get("title") or "").strip() or "深度研究报告"
     rendered_sections: list[dict[str, str]] = []
     for section in contract_sections:
-        local_evidence_pack = local_evidence_pack_builder(section, False)
+        local_evidence_pack = local_evidence_pack_builder(section, compact=False)
         section_note = note if hard_evidence_gap else ""
         body = build_section_fallback_body(
             section,
@@ -163,7 +280,7 @@ def build_deterministic_report_from_contract(
 def build_deterministic_report(
     contract: dict[str, Any],
     *,
-    local_evidence_pack_builder: Callable[[dict[str, Any], bool], str],
+    local_evidence_pack_builder: LocalEvidencePackBuilder,
     hard_evidence_gap: bool,
     reference_lines: list[str],
     section_cluster_packets: dict[str, list[dict[str, Any]]],

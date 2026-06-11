@@ -94,7 +94,7 @@ async def run_research_task(task_id: str, request: ResearchRequest) -> None:
             "llm_request_timeout_seconds": 75,
             "llm_request_timeout_retries": 0,
             "tool_call_timeout_seconds": 45,
-            "search_tool_timeout_seconds": 90,
+            "search_tool_timeout_seconds": 180,
             "tool_call_timeout_retries": 0,
             "researcher_task_timeout_seconds": 420,
             "researcher_task_timeout_retries": 0,

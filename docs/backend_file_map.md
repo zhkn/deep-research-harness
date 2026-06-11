@@ -54,6 +54,8 @@
 | `pipeline/final_report.py` | `final_report_generation` | 写最终报告和执行报告校验 |
 | `pipeline/final_report_planning.py` | `build_report_blueprint` | 最终报告蓝图 |
 | `pipeline/final_report_budget.py` | `extract_token_limits` / `compute_safety_tokens` | token 限制解析和安全预算 |
+| `pipeline/final_report_token_retry.py` | `handle_token_limit_retry` | token 超限后的 retry 状态、prompt budget 和 findings 截断编排 |
+| `pipeline/final_report_contract.py` | `generate_report_contract_with_plan` | 报告契约生成、fallback 契约、契约校验和 report_plan 构造 |
 | `pipeline/final_report_prompting.py` | prompt helpers | 整稿 prompt 构造、章节生成 prompt 构造、prompt 上下文构建和 findings 截断 |
 | `pipeline/final_report_prompt_fields.py` | prompt field helpers | prompt 字段裁剪和预算压缩 |
 | `pipeline/final_report_text.py` | text cleanup helpers | 正文清洗、章节补充合并、伪引用清理 |
@@ -62,14 +64,19 @@
 | `pipeline/final_report_section_packets.py` | section packet helpers | 章节 cluster packet 构建、排序和选择 |
 | `pipeline/final_report_evidence_pack.py` | local evidence pack helper | 章节本地 evidence pack 构建和 prompt 上下文包装 |
 | `pipeline/final_report_section_enrichment.py` | section body grounding/enrichment helper | 章节正文清洗、引用补齐和弱锚定 fallback |
-| `pipeline/final_report_fallback.py` | fallback helpers | 确定性报告构造、确定性报告 wrapper、终端章节 fallback 和 fallback 输出定稿 |
+| `pipeline/final_report_fallback.py` | fallback helpers | 确定性报告构造、确定性报告 wrapper、终端章节 fallback、fallback 输出定稿、fallback update 状态装配和 deterministic fallback orchestration |
+| `pipeline/final_report_state.py` | state update helpers | 成功/失败报告返回状态装配 |
 | `pipeline/final_report_persistence.py` | `save_final_report_locally` | 最终报告本地落盘 |
 | `pipeline/final_report_guardrails.py` | `build_structured_findings_guardrails` | 结构化发现 guardrails |
 | `pipeline/final_report_grounding.py` | `ensure_sources_in_report` / `compute_coverage` / `measure_report_grounding` / `apply_report_grounding` / `build_cluster_grounding_supplements` / `build_section_reference_supplements` | 来源覆盖、证据锚定度量、coverage grounding 补齐和章节引用补齐 |
 | `pipeline/final_report_verification.py` | `verify_report_output` / `verify_current_report_output` / `run_report_verification_repairs` | 报告校验 payload、当前上下文 wrapper、rewrite 标记和校验后修复编排 |
 | `pipeline/final_report_writer.py` | `call_report_writer` | 报告写作模型调用适配 |
 | `pipeline/final_report_orchestration.py` | `generate_parallel_report_from_contract` | 分章并行写作调度、章节失败 fallback 拼装 |
+| `pipeline/final_report_coverage_repair.py` | `apply_grounding_and_maybe_repair` | coverage grounding 应用和整稿证据修复编排 |
+| `pipeline/final_report_length_repair.py` | `apply_length_repairs` | 章节预算补写和增量扩写编排 |
 | `pipeline/final_report_repair.py` | `build_section_budget_repair_prompt` / `build_incremental_expansion_prompt` / `build_global_length_repair_prompt` / `run_section_budget_repair` / `run_incremental_expansion` / `run_global_length_repair` / `run_monolithic_report_repair` / `parse_section_supplements` / `apply_section_supplements_to_report_body` / `prepare_length_repair_output` / `prepare_single_repair_output` / `should_accept_length_repair` | 定稿补写/增量扩写/整稿长度修复/整稿证据修复 prompt 构造、模型调用编排、章节补充解析过滤、正文回填、修复输出规范化和接受判断 |
+| `pipeline/final_report_handoff.py` | `finalize_and_verify_report` | 定稿、格式化、校验后修复和 URL 统计交接 |
+| `pipeline/final_report_postprocess.py` | `resolve_report_length_policy` / `apply_reference_supplements_to_report` | 报告长度/扩写策略解析和章节引用补齐后处理 |
 | `pipeline/final_report_finalization.py` | `finalize_report_for_verification` | 定稿清洗、无效引用处理、参考资料补齐和引用统计 |
 | `modules/claim_grounding_module.py` | `claim_grounding_check` | 校验关键 claim 是否被 evidence 支撑 |
 
@@ -83,7 +90,7 @@
 | `modules/researcher_planning.py` | 子问题计划、查询变体提示 | 研究员 topic planning 边界 |
 | `modules/researcher_prompting.py` | 主 prompt、completion gate、模型配置和工具绑定模型装配 | 研究员 prompt/model 装配边界 |
 | `modules/researcher_response.py` | 文本工具调用解析、LLM 抽取 fallback、invalid_tool_calls 恢复 | 研究员响应修复边界 |
-| `modules/researcher_routing.py` | 模型超时交给 review、no-tool-calls 重试/交给 review、ResearchComplete/最大迭代交给 review、修复预算耗尽交给 compression 的路由决策 | 研究员路由 helper 边界 |
+| `modules/researcher_routing.py` | 模型超时交给 review、no-tool-calls 重试/交给 review、ResearchComplete/最大迭代交给 review、低信号搜索交给 compression、工具执行后继续 researcher、review 禁用/次数耗尽/通过交给 compression、review 软失败回 researcher、review fail 委托失败处理、fallback pass/fail/error 路由、修复预算耗尽交给 compression 的路由决策 | 研究员路由 helper 边界 |
 | `modules/researcher_tools.py` | 工具过滤、工具提示块、安全执行 | 研究员工具执行边界 |
 | `modules/researcher_review.py` | review schema、审查 prompt/上下文构造、模型配置、fallback 解析、来源/维度/价值评分、失败路由 helper | 研究质量复查边界 |
 | `modules/researcher_compression.py` | 压缩节点、局部 evidence 抽取、map-reduce 合并 | 研究结果交接边界 |
@@ -113,7 +120,7 @@
 | `evidence/chunk_planning.py` | raw_notes/notes 选择、事实抽取分块和采样计划 | `modules/evidence_module.py` 保留兼容导入 |
 | `evidence/extraction_guards.py` | fact extraction 输入清洗、chunk/fact 预算和截断 JSON 数组恢复 | `core/utils.py` 保留兼容导入 |
 | `structured_findings_utils.py` | 结构化发现 packet、fallback findings、payload 合并 | final report 前的中间表达 |
-| `pipeline/final_report.py` | 最终报告节点编排 | 仍偏大，planning/budget/prompting/section generation prompting/prompt fields/text/sections/section attempt planning/sources/source context/section packet/evidence pack/section body grounding-enrichment/fallback/fallback output/persistence/guardrails/coverage grounding/章节引用补齐/verification/verification repair orchestration/writer helper/parallel orchestration/monolithic repair decision/monolithic repair orchestration/repair prompt/repair parsing/repair application/repair-expansion orchestration/single repair normalization/length repair normalization/length repair decision/finalization 已拆到 `pipeline/final_report_*.py` / `report/contract.py` |
+| `pipeline/final_report.py` | 最终报告节点编排 | 仍偏大，planning/budget/contract generation/prompting/section generation prompting/prompt fields/text/sections/section attempt planning/sources/source context/section packet/evidence pack/section body grounding-enrichment/fallback/fallback output/fallback update/deterministic fallback orchestration/success-failure update/postprocess/persistence/guardrails/coverage grounding/coverage repair orchestration/length repair orchestration/finalization-verification handoff/token retry orchestration/writer helper/parallel orchestration/repair prompt/repair parsing/repair application/single repair normalization/length repair normalization/length repair decision 已拆到 `pipeline/final_report_*.py` / `report/contract.py` |
 | `report/generation_utils.py` | 报告兼容聚合层 | 旧根文件 `report_generation_utils.py` 只做兼容导入 |
 | `report/contract.py` | 报告合同、交付模式、monolithic repair 判定 helper | 已承载真实实现 |
 | `report/citations.py` | 引用和 reference helper | 已承载真实实现 |
@@ -167,7 +174,7 @@
 | P0 | `main_fastapi.py` | 已拆出 `api/schemas.py`, `api/research_routes.py`, `api/harness_routes.py`, `api/task_routes.py`, `api/service_routes.py`；保留启动装配和 graph 编译 |
 | P1 | `report/generation_utils.py` | 已拆完真实实现，保留兼容聚合层 |
 | P1 | `core/utils.py` | `core/token_utils.py`、`core/shared_utils.py`、`core/model_clients.py`、`core/search_clients.py`、`core/mcp_clients.py`、`core/tool_protocol.py`、`core/tool_registry.py`、`evidence/extraction_guards.py` 已搬移实现；后续可继续收敛日志初始化和历史 re-export |
-| P2 | `modules/researcher_module.py` | 已拆出 `modules/researcher_trace.py`、`modules/researcher_loop.py`、`modules/researcher_planning.py`、`modules/researcher_prompting.py`、`modules/researcher_response.py`、`modules/researcher_routing.py`、`modules/researcher_tools.py`、`modules/researcher_review.py`、`modules/researcher_compression.py`；主 prompt/模型装配、响应解析/恢复、模型超时/no-tool-calls/完成态/修复预算路由和 review prompt/上下文构造/模型配置/fallback 解析已迁出，后续继续拆 researcher 节点内部其他 handoff 路由编排 |
+| P2 | `modules/researcher_module.py` | 已拆出 `modules/researcher_trace.py`、`modules/researcher_loop.py`、`modules/researcher_planning.py`、`modules/researcher_prompting.py`、`modules/researcher_response.py`、`modules/researcher_routing.py`、`modules/researcher_tools.py`、`modules/researcher_review.py`、`modules/researcher_compression.py`；主 prompt/模型装配、响应解析/恢复、模型超时/no-tool-calls/完成态/低信号压缩/继续循环/review 早退/通过/软失败/失败委托/fallback pass/fail/error/修复预算路由和 review prompt/上下文构造/模型配置/fallback 解析已迁出，后续继续拆 researcher 节点内部其他 handoff 路由编排 |
 | P2 | 旧 `deep_researcher.py` | 已拆出 `pipeline/brief.py`, `pipeline/findings.py`, `pipeline/delivery.py`, `pipeline/final_report.py`；兼容入口已删除，`core/graph.py` 是唯一主流程编排入口 |
 | P3 | `modules/evidence_module.py` | 已抽出 `evidence/coverage.py`, `evidence/facts.py`, `evidence/clusters.py`, `evidence/synthesis.py`, `evidence/extraction.py`, `evidence/extraction_guards.py`, `evidence/fact_extraction.py`, `evidence/source_registry.py`, `evidence/reduce_payloads.py`, `evidence/fast_synthesis.py`, `evidence/reduce_orchestration.py`, `evidence/scoring.py`, `evidence/reduce_runner.py`, `evidence/state_updates.py`, `evidence/model_setup.py`, `evidence/chunk_planning.py`；后续优先转向 `pipeline/final_report.py` 或 `modules/researcher_module.py` |
 

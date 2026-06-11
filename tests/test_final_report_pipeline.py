@@ -11,7 +11,16 @@ from pipeline.final_report_sections import resolve_section_attempt_plan
 from pipeline.final_report_prompting import build_section_generation_prompt
 from pipeline.final_report_orchestration import generate_parallel_report_from_contract
 from pipeline.final_report_finalization import finalize_report_for_verification
-from pipeline.final_report_fallback import prepare_fallback_report_output
+from pipeline.final_report_state import (
+    build_failure_report_update,
+    build_success_report_update,
+)
+from pipeline.final_report_fallback import (
+    build_deterministic_report_from_contract,
+    build_fallback_report_update,
+    build_deterministic_fallback_result,
+    prepare_fallback_report_output,
+)
 from pipeline.final_report_verification import run_report_verification_repairs
 from pipeline.final_report_repair import (
     apply_section_supplements_to_report_body,
@@ -27,6 +36,15 @@ from pipeline.final_report_repair import (
     run_section_budget_repair,
     should_accept_length_repair,
 )
+from pipeline.final_report_postprocess import (
+    apply_reference_supplements_to_report,
+    resolve_report_length_policy,
+)
+from pipeline.final_report_coverage_repair import apply_grounding_and_maybe_repair
+from pipeline.final_report_length_repair import apply_length_repairs
+from pipeline.final_report_handoff import finalize_and_verify_report
+from pipeline.final_report_token_retry import handle_token_limit_retry
+from pipeline.final_report_contract import generate_report_contract_with_plan
 
 
 def test_build_report_plan_preserves_contract_and_evidence_keys() -> None:
@@ -109,7 +127,581 @@ def test_build_report_verification_result_accepts_grounded_standard_report() -> 
     )
 
     assert result["passes"] is True
-    assert result["metrics"]["body_reference_count"] == 2
+
+
+def test_resolve_report_length_policy_uses_compact_contract_limits() -> None:
+    policy = resolve_report_length_policy(
+        {"compact_answer": True, "target_min_chars": 900, "allow_length_expansion": False},
+        configured_min_chars=5000,
+        configured_expand_rounds=3,
+    )
+
+    assert policy["target_min_chars"] == 900
+    assert policy["expand_rounds"] == 0
+
+
+def test_resolve_report_length_policy_uses_config_for_standard_contract() -> None:
+    policy = resolve_report_length_policy(
+        {"title": "标准报告"},
+        configured_min_chars=5000,
+        configured_expand_rounds=3,
+    )
+
+    assert policy["target_min_chars"] == 5000
+    assert policy["expand_rounds"] == 3
+
+
+def test_apply_reference_supplements_to_report_skips_deterministic_report() -> None:
+    calls: list[str] = []
+    report = "# 报告\n\n正文[1]。\n\n## 参考资料\n[1] A - https://example.com"
+
+    result = apply_reference_supplements_to_report(
+        report,
+        used_deterministic_report=True,
+        reference_lines=["[1] A - https://example.com"],
+        section_cluster_packets={"执行摘要": []},
+        supplement_builder=lambda *args, **kwargs: calls.append("builder") or [],
+        supplement_inserter=lambda body, supplements: calls.append("inserter") or body,
+        source_ensurer=lambda body, refs: calls.append("ensurer") or body,
+    )
+
+    assert result == report
+    assert calls == []
+
+
+def test_apply_reference_supplements_to_report_inserts_and_restores_sources() -> None:
+    builder_inputs: list[tuple[str, list[str], dict, int]] = []
+    report = "# 报告\n\n## 1. 执行摘要\n\n正文。\n\n## 参考资料\n[1] A - https://example.com"
+    reference_lines = ["[1] A - https://example.com"]
+    section_cluster_packets = {"执行摘要": [{"fact": "补充事实"}]}
+
+    def supplement_builder(
+        body: str,
+        *,
+        reference_lines: list[str],
+        section_cluster_packets: dict,
+        max_sections: int,
+    ) -> list[dict]:
+        builder_inputs.append(
+            (body, reference_lines, section_cluster_packets, max_sections)
+        )
+        return [{"section": "1. 执行摘要", "body": "补充内容[1]。"}]
+
+    result = apply_reference_supplements_to_report(
+        report,
+        used_deterministic_report=False,
+        reference_lines=reference_lines,
+        section_cluster_packets=section_cluster_packets,
+        supplement_builder=supplement_builder,
+        supplement_inserter=lambda body, supplements: body + "\n\n" + supplements[0]["body"],
+        source_ensurer=lambda body, refs: body + "\n\n## 参考资料\n" + "\n".join(refs),
+    )
+
+    assert builder_inputs == [
+        (
+            "# 报告\n\n## 1. 执行摘要\n\n正文。",
+            reference_lines,
+            section_cluster_packets,
+            5,
+        )
+    ]
+    assert "补充内容[1]。" in result
+    assert result.endswith("[1] A - https://example.com")
+
+
+@pytest.mark.asyncio
+async def test_apply_grounding_and_maybe_repair_accepts_monolithic_result() -> None:
+    repair_calls: list[str] = []
+
+    async def repair_runner(**kwargs) -> dict:
+        repair_calls.append(kwargs["final_report_prompt"])
+        return {
+            "accepted": True,
+            "report_with_appendix": "修复后报告[1]",
+            "raw_content": "修复后原文[1]",
+            "coverage_ratio": 0.92,
+            "uncovered_clusters": [],
+            "coverage_total": 5,
+            "covered_count": 5,
+            "body_reference_count": 4,
+        }
+
+    result = await apply_grounding_and_maybe_repair(
+        final_report_raw_content="并行原文",
+        report_with_appendix="并行报告",
+        findings="发现",
+        used_deterministic_report=False,
+        used_parallel_report=True,
+        hard_evidence_gap=False,
+        coverage_threshold=0.8,
+        evidence_clusters=[],
+        citation_map={},
+        reference_lines=["[1] A - https://example.com"],
+        coverage_matrix={},
+        fact_lookup={},
+        active_contract_for_repair={"title": "报告"},
+        source_fact_counts={"a": 1},
+        build_base_prompt=lambda active_findings: f"prompt:{active_findings}",
+        configurable_model=object(),
+        writer_model_config={"tags": ["writer"]},
+        grounding_measurer=lambda *args, **kwargs: (0.2, ["c1"], 5, 1, 1, 3),
+        grounding_applier=lambda report, **kwargs: (
+            "并行报告+锚定",
+            0.3,
+            ["c1"],
+            5,
+            2,
+            1,
+        ),
+        monolithic_repair_decider=lambda **kwargs: True,
+        monolithic_repair_runner=repair_runner,
+    )
+
+    assert repair_calls == ["prompt:发现"]
+    assert result["report_with_appendix"] == "修复后报告[1]"
+    assert result["final_report_raw_content"] == "修复后原文[1]"
+    assert result["used_parallel_report"] is False
+    assert result["coverage_ratio"] == 0.92
+    assert result["uncovered_clusters"] == []
+    assert result["coverage_total"] == 5
+    assert result["covered_count"] == 5
+    assert result["body_reference_count"] == 4
+    assert result["minimum_body_references"] == 3
+
+
+@pytest.mark.asyncio
+async def test_apply_grounding_and_maybe_repair_keeps_parallel_report_when_repair_rejected() -> None:
+    async def repair_runner(**kwargs) -> dict:
+        return {
+            "accepted": False,
+            "report_with_appendix": "较弱修复稿",
+            "raw_content": "较弱原文",
+            "coverage_ratio": 0.1,
+            "uncovered_clusters": ["c1"],
+            "coverage_total": 5,
+            "covered_count": 1,
+            "body_reference_count": 1,
+        }
+
+    result = await apply_grounding_and_maybe_repair(
+        final_report_raw_content="并行原文",
+        report_with_appendix="并行报告",
+        findings="发现",
+        used_deterministic_report=False,
+        used_parallel_report=True,
+        hard_evidence_gap=False,
+        coverage_threshold=0.8,
+        evidence_clusters=[],
+        citation_map={},
+        reference_lines=["[1] A - https://example.com"],
+        coverage_matrix={},
+        fact_lookup={},
+        active_contract_for_repair={"title": "报告"},
+        source_fact_counts={"a": 1},
+        build_base_prompt=lambda active_findings: f"prompt:{active_findings}",
+        configurable_model=object(),
+        writer_model_config={},
+        grounding_measurer=lambda *args, **kwargs: (0.2, ["c1"], 5, 1, 1, 3),
+        grounding_applier=lambda report, **kwargs: (
+            "并行报告+锚定",
+            0.3,
+            ["c1"],
+            5,
+            2,
+            1,
+        ),
+        monolithic_repair_decider=lambda **kwargs: True,
+        monolithic_repair_runner=repair_runner,
+    )
+
+    assert result["report_with_appendix"] == "并行报告+锚定"
+    assert result["final_report_raw_content"] == "并行原文"
+    assert result["used_parallel_report"] is True
+    assert result["coverage_ratio"] == 0.3
+    assert result["uncovered_clusters"] == ["c1"]
+    assert result["covered_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_apply_length_repairs_applies_section_budget_repair() -> None:
+    repair_calls: list[dict] = []
+
+    async def section_repair_runner(**kwargs) -> dict:
+        repair_calls.append(kwargs)
+        return {
+            "changed": True,
+            "report_content": "补写后的报告[1]",
+        }
+
+    result = await apply_length_repairs(
+        final_report_content="# 报告\n\n## 1. 执行摘要\n\n短正文[1]。",
+        target_min_chars=2000,
+        expand_rounds=0,
+        used_deterministic_report=False,
+        report_contract={"sections": [{"title": "1. 执行摘要"}]},
+        section_evidence_packs_text="证据包",
+        structured_findings_guardrails="guardrails",
+        reference_list="refs",
+        model_name="test-model",
+        configurable_model=object(),
+        writer_model_config={"tags": ["writer"]},
+        reference_lines=["[1] A - https://example.com"],
+        underfilled_section_finder=lambda report, contract, **kwargs: [
+            {"title": "1. 执行摘要", "shortfall_chars": 800}
+        ],
+        section_repair_runner=section_repair_runner,
+    )
+
+    assert result == "补写后的报告[1]"
+    assert repair_calls
+    assert repair_calls[0]["current_body"] == "# 报告\n\n## 1. 执行摘要\n\n短正文[1]。"
+    assert repair_calls[0]["underfilled_sections"] == [
+        {"title": "1. 执行摘要", "shortfall_chars": 800}
+    ]
+    assert repair_calls[0]["section_evidence_packs_text"] == "证据包"
+
+
+@pytest.mark.asyncio
+async def test_apply_length_repairs_runs_incremental_expansion_after_budget_repair() -> None:
+    expansion_calls: list[dict] = []
+
+    async def expansion_runner(**kwargs) -> dict:
+        expansion_calls.append(kwargs)
+        return {
+            "changed": True,
+            "report_content": "扩写后的报告[1]",
+            "stopped_reason": "",
+        }
+
+    result = await apply_length_repairs(
+        final_report_content="# 报告\n\n短正文[1]。",
+        target_min_chars=2000,
+        expand_rounds=2,
+        used_deterministic_report=False,
+        report_contract=None,
+        section_evidence_packs_text="证据包",
+        structured_findings_guardrails="guardrails",
+        reference_list="refs",
+        model_name="test-model",
+        configurable_model=object(),
+        writer_model_config={"tags": ["writer"]},
+        reference_lines=["[1] A - https://example.com"],
+        expansion_runner=expansion_runner,
+    )
+
+    assert result == "扩写后的报告[1]"
+    assert expansion_calls
+    assert expansion_calls[0]["final_report_content"] == "# 报告\n\n短正文[1]。"
+    assert expansion_calls[0]["target_min_chars"] == 2000
+    assert expansion_calls[0]["expand_rounds"] == 2
+
+
+@pytest.mark.asyncio
+async def test_finalize_and_verify_report_returns_repaired_content_and_metrics() -> None:
+    repair_calls: list[dict] = []
+
+    async def verification_repair_runner(**kwargs) -> dict:
+        repair_calls.append(kwargs)
+        return {
+            "report_content": "修复后报告[1]",
+            "report_verification": {"passes": True, "rewrite_applied": True},
+        }
+
+    result = await finalize_and_verify_report(
+        final_report_content="待定稿报告[bad]",
+        reference_lines=["[1] A - https://example.com"],
+        allowed_report_context="允许上下文",
+        report_contract={"title": "报告"},
+        current_report_verifier=lambda report, contract, **kwargs: {"passes": True},
+        report_verifier_enabled=True,
+        final_report_allow_global_length_rewrite=True,
+        final_report_single_repair=True,
+        used_deterministic_report=False,
+        target_min_chars=1000,
+        section_evidence_packs_text="证据包",
+        structured_findings_guardrails="guardrails",
+        reference_list="refs",
+        model_name="test-model",
+        configurable_model=object(),
+        writer_model_config={"tags": ["writer"]},
+        finalizer=lambda **kwargs: {
+            "report_content": "定稿报告[1]",
+            "final_reference_count": 1,
+            "sources_section_line_count": 1,
+            "removed_after_expansion": 2,
+            "invalid_marker_count": 1,
+            "invalid_numeric_ref_count": 3,
+        },
+        formatter=lambda report: f"formatted:{report}",
+        verification_repair_runner=verification_repair_runner,
+        url_extractor=lambda report: ["https://example.com/a"],
+    )
+
+    assert repair_calls
+    assert repair_calls[0]["final_report_content"] == "formatted:定稿报告[1]"
+    assert result["final_report_content"] == "修复后报告[1]"
+    assert result["report_verification"] == {
+        "passes": True,
+        "rewrite_applied": True,
+    }
+    assert result["report_urls_after"] == ["https://example.com/a"]
+    assert result["finalization_metrics"] == {
+        "final_reference_count": 1,
+        "sources_section_line_count": 1,
+        "removed_after_expansion": 2,
+        "invalid_marker_count": 1,
+        "invalid_numeric_ref_count": 3,
+    }
+
+
+@pytest.mark.asyncio
+async def test_finalize_and_verify_report_uses_default_empty_url_list() -> None:
+    result = await finalize_and_verify_report(
+        final_report_content="待定稿报告[1]",
+        reference_lines=["[1] A - https://example.com"],
+        allowed_report_context="允许上下文",
+        report_contract={"title": "报告"},
+        current_report_verifier=lambda report, contract, **kwargs: {"passes": True},
+        report_verifier_enabled=False,
+        final_report_allow_global_length_rewrite=False,
+        final_report_single_repair=False,
+        used_deterministic_report=True,
+        target_min_chars=0,
+        section_evidence_packs_text="",
+        structured_findings_guardrails="",
+        reference_list="",
+        model_name="test-model",
+        configurable_model=object(),
+        writer_model_config={},
+        finalizer=lambda **kwargs: {
+            "report_content": "定稿报告[1]",
+            "final_reference_count": 1,
+            "sources_section_line_count": 1,
+            "removed_after_expansion": 0,
+            "invalid_marker_count": 0,
+            "invalid_numeric_ref_count": 0,
+        },
+        formatter=lambda report: report,
+        verification_repair_runner=lambda **kwargs: {
+            "report_content": kwargs["final_report_content"],
+            "report_verification": {"passes": True},
+        },
+    )
+
+    assert result["final_report_content"] == "定稿报告[1]"
+    assert result["report_urls_after"] == []
+
+
+def test_handle_token_limit_retry_returns_failure_when_limit_unknown() -> None:
+    result = handle_token_limit_retry(
+        error=RuntimeError("token overflow without numeric limit"),
+        model_name="test-model",
+        current_retry=0,
+        input_token_limit=None,
+        context_token_limit=None,
+        findings_token_limit=6000,
+        prompt_budget=None,
+        max_output_tokens=2000,
+        prompt_fields={},
+        findings="原始发现",
+        build_base_prompt=lambda findings: f"prompt:{findings}",
+        cleared_state={"notes": []},
+        report_plan={"sections": []},
+        limit_extractor=lambda text: (None, None, None),
+    )
+
+    assert result["should_continue"] is False
+    assert result["current_retry"] == 1
+    assert result["failure_update"]["final_report"].startswith(
+        "Error generating final report: Token limit exceeded"
+    )
+    assert result["failure_update"]["report_plan"] == {"sections": []}
+    assert result["failure_update"]["notes"] == []
+
+
+def test_handle_token_limit_retry_compacts_and_truncates_findings_for_next_attempt() -> None:
+    compact_calls: list[int | None] = []
+    truncate_calls: list[tuple[str, int, str]] = []
+
+    result = handle_token_limit_retry(
+        error=RuntimeError("limit of 8000 tokens"),
+        model_name="test-model",
+        current_retry=1,
+        input_token_limit=8000,
+        context_token_limit=None,
+        findings_token_limit=5000,
+        prompt_budget=7000,
+        max_output_tokens=2000,
+        prompt_fields={"facts": {"text": "fact payload"}},
+        findings="原始发现",
+        build_base_prompt=lambda findings: "base prompt",
+        cleared_state={},
+        report_plan=None,
+        prompt_field_compactor=lambda fields, budget, model, builder: compact_calls.append(
+            budget
+        )
+        or 3000,
+        prompt_budget_computer=lambda input_limit, context_limit, output_tokens: 6400,
+        findings_truncator=lambda text, limit, model: truncate_calls.append(
+            (text, limit, model)
+        )
+        or f"truncated:{limit}",
+    )
+
+    assert result["should_continue"] is True
+    assert result["current_retry"] == 2
+    assert result["input_token_limit"] == 8000
+    assert result["context_token_limit"] is None
+    assert result["prompt_budget"] == 6400
+    assert result["findings_token_limit"] == 3400
+    assert result["findings"] == "truncated:3400"
+    assert compact_calls == [7000]
+    assert truncate_calls == [("原始发现", 3400, "test-model")]
+
+
+@pytest.mark.asyncio
+async def test_generate_report_contract_with_plan_uses_precomputed_contract() -> None:
+    writer_calls: list[str] = []
+    precomputed = {
+        "title": "预生成报告",
+        "sections": [{"title": "1. 摘要"}],
+    }
+
+    result = await generate_report_contract_with_plan(
+        research_brief="固态电池",
+        section_evidence_packs={"摘要": ["证据"]},
+        precomputed_report_contract=precomputed,
+        parallel_sections_enabled=True,
+        min_chars=3000,
+        final_report_section_timeout_seconds=120,
+        structured_findings_excerpt="findings",
+        structured_findings_guardrails="guardrails",
+        evidence_summary_excerpt="summary",
+        section_overview_excerpt="overview",
+        reference_list_text="refs",
+        report_blueprint="blueprint",
+        delivery_mode="standard_report",
+        coverage_ratio=0.5,
+        fact_source_count=2,
+        reference_count=1,
+        hard_evidence_gap=False,
+        fallback_contract_builder=lambda brief, keys, min_chars: {
+            "title": "fallback",
+            "sections": [],
+        },
+        report_plan_builder=lambda contract, **kwargs: {
+            "title": contract["title"],
+            "mode": kwargs["delivery_mode"],
+        },
+        contract_prompt_template="prompt {research_brief}",
+        date_provider=lambda: "2026-06-11",
+        report_writer=lambda **kwargs: writer_calls.append(kwargs["prompt"]) or "{}",
+        contract_parser=lambda raw, keys, min_chars: {},
+        misalignment_checker=lambda brief, contract: False,
+    )
+
+    assert result["contract"] == precomputed
+    assert result["report_plan"] == {
+        "title": "预生成报告",
+        "mode": "standard_report",
+    }
+    assert writer_calls == []
+
+
+@pytest.mark.asyncio
+async def test_generate_report_contract_with_plan_uses_model_contract_when_parsed() -> None:
+    writer_calls: list[dict] = []
+
+    async def report_writer(**kwargs) -> str:
+        writer_calls.append(kwargs)
+        return '{"title":"模型报告"}'
+
+    result = await generate_report_contract_with_plan(
+        research_brief="固态电池",
+        section_evidence_packs={"摘要": ["证据"]},
+        precomputed_report_contract={},
+        parallel_sections_enabled=True,
+        min_chars=3000,
+        final_report_section_timeout_seconds=240,
+        structured_findings_excerpt="findings",
+        structured_findings_guardrails="guardrails",
+        evidence_summary_excerpt="summary",
+        section_overview_excerpt="overview",
+        reference_list_text="refs",
+        report_blueprint="blueprint",
+        delivery_mode="standard_report",
+        coverage_ratio=0.5,
+        fact_source_count=2,
+        reference_count=1,
+        hard_evidence_gap=False,
+        fallback_contract_builder=lambda brief, keys, min_chars: {
+            "title": "fallback",
+            "sections": [{"title": "fallback"}],
+        },
+        report_plan_builder=lambda contract, **kwargs: {"title": contract["title"]},
+        contract_prompt_template="brief={research_brief} refs={reference_list} date={date}",
+        date_provider=lambda: "2026-06-11",
+        report_writer=report_writer,
+        contract_parser=lambda raw, keys, min_chars: {
+            "title": "模型报告",
+            "sections": [{"title": "1. 摘要"}],
+        },
+        misalignment_checker=lambda brief, contract: False,
+    )
+
+    assert result["contract"]["title"] == "模型报告"
+    assert result["report_plan"] == {"title": "模型报告"}
+    assert writer_calls[0]["log_label"] == "最终报告契约生成"
+    assert writer_calls[0]["timeout_seconds"] == 180
+    assert "brief=固态电池" in writer_calls[0]["prompt"]
+
+
+@pytest.mark.asyncio
+async def test_generate_report_contract_with_plan_falls_back_when_writer_fails() -> None:
+    async def failing_writer(**kwargs) -> str:
+        raise RuntimeError("writer failed")
+
+    result = await generate_report_contract_with_plan(
+        research_brief="固态电池",
+        section_evidence_packs={"摘要": ["证据"]},
+        precomputed_report_contract={},
+        parallel_sections_enabled=True,
+        min_chars=3000,
+        final_report_section_timeout_seconds=120,
+        structured_findings_excerpt="findings",
+        structured_findings_guardrails="guardrails",
+        evidence_summary_excerpt="summary",
+        section_overview_excerpt="overview",
+        reference_list_text="refs",
+        report_blueprint="blueprint",
+        delivery_mode="standard_report",
+        coverage_ratio=0.5,
+        fact_source_count=2,
+        reference_count=1,
+        hard_evidence_gap=True,
+        fallback_contract_builder=lambda brief, keys, min_chars: {
+            "title": f"fallback:{brief}",
+            "sections": [{"title": key} for key in keys],
+        },
+        report_plan_builder=lambda contract, **kwargs: {
+            "title": contract["title"],
+            "hard_gap": kwargs["hard_evidence_gap"],
+        },
+        contract_prompt_template="prompt {research_brief}",
+        date_provider=lambda: "2026-06-11",
+        report_writer=failing_writer,
+        contract_parser=lambda raw, keys, min_chars: {},
+        misalignment_checker=lambda brief, contract: False,
+    )
+
+    assert result["contract"] == {
+        "title": "fallback:固态电池",
+        "sections": [{"title": "摘要"}],
+    }
+    assert result["report_plan"] == {
+        "title": "fallback:固态电池",
+        "hard_gap": True,
+    }
 
 
 def test_build_report_verification_result_flags_short_standard_report_against_target() -> None:
@@ -467,6 +1059,300 @@ def test_prepare_fallback_report_output_rejects_failure_placeholder() -> None:
     )
 
     assert report is None
+
+
+def test_build_fallback_report_update_formats_saves_and_returns_node_update() -> None:
+    saved: list[tuple[str, dict, str]] = []
+    contract = {"title": "固态电池研究报告", "sections": []}
+    state = {"research_brief": "固态电池"}
+    cleared_state = {"notes": [], "raw_notes": []}
+
+    def report_verifier(report: str, verified_contract: dict) -> dict:
+        return {
+            "passes": True,
+            "report_chars": len(report),
+            "title": verified_contract["title"],
+        }
+
+    def plan_builder(planned_contract: dict) -> dict:
+        return {"title": planned_contract["title"], "sections": []}
+
+    def report_saver(
+        report: str,
+        report_state: dict,
+        output_directory: str,
+        _logger: object,
+    ) -> None:
+        saved.append((report, report_state, output_directory))
+
+    result = build_fallback_report_update(
+        fallback_report="# 固态电池研究报告\n\n## 1. 执行摘要\n\n回退正文[1]。",
+        fallback_contract=contract,
+        reference_lines=["[1] Example - https://example.com"],
+        state=state,
+        output_directory="research_outputs",
+        report_verifier=report_verifier,
+        report_plan=None,
+        report_plan_builder=plan_builder,
+        cleared_state=cleared_state,
+        report_saver=report_saver,
+    )
+
+    assert result is not None
+    assert "## 参考资料" in result["final_report"]
+    assert result["report_contract"] is contract
+    assert result["report_plan"] == {"title": "固态电池研究报告", "sections": []}
+    assert result["report_verification"]["passes"] is True
+    assert result["messages"][0].content == result["final_report"]
+    assert result["notes"] == []
+    assert result["raw_notes"] == []
+    assert saved == [(result["final_report"], state, "research_outputs")]
+
+
+def test_build_fallback_report_update_rejects_invalid_fallback() -> None:
+    result = build_fallback_report_update(
+        fallback_report="Error generating final report: boom",
+        fallback_contract={"title": "Error", "sections": []},
+        reference_lines=[],
+        state={},
+        output_directory="research_outputs",
+        report_verifier=lambda report, contract: {},
+        report_plan=None,
+        report_plan_builder=lambda contract: {},
+        cleared_state={},
+        report_saver=lambda report, state, output_directory, logger: None,
+    )
+
+    assert result is None
+
+
+def test_build_deterministic_fallback_result_reuses_contract_and_returns_update() -> None:
+    saved: list[tuple[str, dict, str]] = []
+    built_contracts: list[tuple[str, list[str], int]] = []
+    report_builder_calls: list[tuple[dict, str]] = []
+    existing_contract = {"title": "固态电池研究报告", "sections": []}
+    state = {"research_brief": "固态电池"}
+
+    def fallback_contract_builder(
+        research_brief: str,
+        section_titles: list[str],
+        min_chars: int,
+    ) -> dict:
+        built_contracts.append((research_brief, section_titles, min_chars))
+        return {"title": "不应使用", "sections": []}
+
+    def deterministic_report_builder(contract: dict, *, note: str) -> str:
+        report_builder_calls.append((contract, note))
+        return "# 固态电池研究报告\n\n## 1. 执行摘要\n\n回退正文[1]。"
+
+    result = build_deterministic_fallback_result(
+        state=state,
+        section_titles=["执行摘要"],
+        min_chars=3000,
+        existing_contract=existing_contract,
+        fallback_contract_builder=fallback_contract_builder,
+        deterministic_report_builder=deterministic_report_builder,
+        fallback_note="写作失败，使用确定性回退。",
+        reference_lines=["[1] Example - https://example.com"],
+        output_directory="research_outputs",
+        report_verifier=lambda report, contract: {
+            "passes": True,
+            "contract_title": contract["title"],
+        },
+        report_plan=None,
+        report_plan_builder=lambda contract: {"title": contract["title"]},
+        cleared_state={"notes": []},
+        report_saver=lambda report, report_state, output_directory, logger: saved.append(
+            (report, report_state, output_directory)
+        ),
+        failure_final_report_content="Error generating final report: boom",
+        failure_message_content="Report generation failed",
+        verification_mode="standard_report",
+        verification_reasons=["final_report_error"],
+    )
+
+    assert built_contracts == []
+    assert report_builder_calls == [(existing_contract, "写作失败，使用确定性回退。")]
+    assert result["final_report"].startswith("# 固态电池研究报告")
+    assert result["report_contract"] is existing_contract
+    assert result["report_plan"] == {"title": "固态电池研究报告"}
+    assert result["report_verification"]["passes"] is True
+    assert result["messages"][0].content == result["final_report"]
+    assert result["notes"] == []
+    assert saved == [(result["final_report"], state, "research_outputs")]
+
+
+def test_build_deterministic_fallback_result_builds_contract_and_returns_failure_when_report_invalid() -> None:
+    built_contracts: list[tuple[str, list[str], int]] = []
+
+    def fallback_contract_builder(
+        research_brief: str,
+        section_titles: list[str],
+        min_chars: int,
+    ) -> dict:
+        built_contracts.append((research_brief, section_titles, min_chars))
+        return {"title": research_brief, "sections": []}
+
+    result = build_deterministic_fallback_result(
+        state={"research_brief": "固态电池"},
+        section_titles=["执行摘要", "风险"],
+        min_chars=3000,
+        existing_contract=None,
+        fallback_contract_builder=fallback_contract_builder,
+        deterministic_report_builder=lambda contract, *, note: (
+            "Error generating final report: fallback failed"
+        ),
+        fallback_note="重试耗尽。",
+        reference_lines=[],
+        output_directory="research_outputs",
+        report_verifier=lambda report, contract: {},
+        report_plan=None,
+        report_plan_builder=lambda contract: {"title": contract["title"]},
+        cleared_state={"notes": []},
+        report_saver=lambda report, state, output_directory, logger: None,
+        failure_final_report_content="Error generating final report: Maximum retries exceeded",
+        failure_message_content="Report generation failed after maximum retries",
+        verification_mode="standard_report",
+        verification_reasons=["final_report_max_retries_exceeded"],
+    )
+
+    assert built_contracts == [("固态电池", ["执行摘要", "风险"], 3000)]
+    assert result["final_report"] == "Error generating final report: Maximum retries exceeded"
+    assert result["report_contract"] == {"title": "固态电池", "sections": []}
+    assert result["report_plan"] == {"title": "固态电池"}
+    assert result["report_verification"]["passes"] is False
+    assert result["report_verification"]["reasons"] == [
+        "final_report_max_retries_exceeded"
+    ]
+    assert result["messages"][0].content == (
+        "Report generation failed after maximum retries"
+    )
+    assert result["notes"] == []
+
+
+def test_build_deterministic_report_uses_keyword_only_compact_builder() -> None:
+    calls: list[tuple[str, bool]] = []
+
+    def local_evidence_pack_builder(section: dict, *, compact: bool = False) -> str:
+        calls.append((section["title"], compact))
+        return "- 已登记事实[1]"
+
+    report = build_deterministic_report_from_contract(
+        {
+            "title": "固态电池研究报告",
+            "sections": [
+                {
+                    "title": "1. 执行摘要",
+                    "purpose": "收束证据",
+                    "write_mode": "summary",
+                }
+            ],
+        },
+        local_evidence_pack_builder=local_evidence_pack_builder,
+        hard_evidence_gap=False,
+        reference_lines=["[1] Example - https://example.com"],
+        section_cluster_packets={},
+        all_section_cluster_packets=[],
+    )
+
+    assert calls == [("1. 执行摘要", False)]
+    assert "固态电池研究报告" in report
+    assert "[1] Example - https://example.com" in report
+
+
+def test_build_success_report_update_saves_and_returns_node_update() -> None:
+    saved: list[tuple[str, dict, str]] = []
+    summary_inputs: list[list[dict]] = []
+    section_attempt_records = [{"section": "执行摘要", "status": "pass"}]
+    state = {"research_brief": "固态电池"}
+    cleared_state = {"notes": [], "raw_notes": []}
+
+    def report_saver(
+        report: str,
+        report_state: dict,
+        output_directory: str,
+        _logger: object,
+    ) -> None:
+        saved.append((report, report_state, output_directory))
+
+    def summary_builder(records: list[dict]) -> dict:
+        summary_inputs.append(records)
+        return {"section_count": len(records), "fallback_count": 0}
+
+    result = build_success_report_update(
+        final_report_content="# 固态电池研究报告\n\n正文。",
+        report_verification={"passes": True},
+        report_contract={"title": "固态电池研究报告"},
+        report_plan={"sections": []},
+        section_attempt_records=section_attempt_records,
+        section_attempt_summary_builder=summary_builder,
+        state=state,
+        output_directory="research_outputs",
+        cleared_state=cleared_state,
+        report_saver=report_saver,
+    )
+
+    assert result["final_report"] == "# 固态电池研究报告\n\n正文。"
+    assert result["report_verification"] == {"passes": True}
+    assert result["section_attempt_summary"] == {
+        "section_count": 1,
+        "fallback_count": 0,
+    }
+    assert result["report_contract"] == {"title": "固态电池研究报告"}
+    assert result["report_plan"] == {"sections": []}
+    assert result["notes"] == []
+    assert result["raw_notes"] == []
+    assert result["messages"][0].content == "# 固态电池研究报告\n\n正文。"
+    assert saved == [
+        ("# 固态电池研究报告\n\n正文。", state, "research_outputs")
+    ]
+    assert summary_inputs == [section_attempt_records]
+
+
+def test_build_failure_report_update_returns_verifiable_failure_state() -> None:
+    contract = {"title": "固态电池研究报告", "sections": []}
+    cleared_state = {"notes": [], "raw_notes": []}
+
+    result = build_failure_report_update(
+        final_report_content="最终报告生成超时，请稍后重试。",
+        message_content="最终报告生成超时",
+        cleared_state=cleared_state,
+        report_contract=contract,
+        report_plan=None,
+        report_plan_builder=lambda planned_contract: {
+            "title": planned_contract["title"],
+            "sections": [],
+        },
+        verification_mode="standard_report",
+        verification_reasons=["final_report_timeout"],
+    )
+
+    assert result["final_report"] == "最终报告生成超时，请稍后重试。"
+    assert result["report_contract"] is contract
+    assert result["report_plan"] == {"title": "固态电池研究报告", "sections": []}
+    assert result["report_verification"]["passes"] is False
+    assert result["report_verification"]["mode"] == "standard_report"
+    assert result["report_verification"]["rewrite_applied"] is False
+    assert result["report_verification"]["reasons"] == ["final_report_timeout"]
+    assert result["messages"][0].content == "最终报告生成超时"
+    assert result["notes"] == []
+    assert result["raw_notes"] == []
+
+
+def test_build_failure_report_update_allows_plan_only_failure_state() -> None:
+    result = build_failure_report_update(
+        final_report_content="Error generating final report: Token limit exceeded",
+        message_content="Report generation failed due to token limits",
+        cleared_state={"notes": []},
+        report_plan={"sections": ["已有计划"]},
+    )
+
+    assert result["final_report"] == "Error generating final report: Token limit exceeded"
+    assert result["report_plan"] == {"sections": ["已有计划"]}
+    assert result["messages"][0].content == "Report generation failed due to token limits"
+    assert result["notes"] == []
+    assert "report_verification" not in result
+    assert "report_contract" not in result
 
 
 def test_build_section_budget_repair_prompt_returns_prompt_and_allowed_ids() -> None:

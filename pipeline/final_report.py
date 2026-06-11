@@ -14,6 +14,8 @@ from langchain.chat_models import init_chat_model
 from langchain_core.messages import AIMessage, HumanMessage, get_buffer_string
 from langchain_core.runnables import RunnableConfig
 
+from researcher_loop_utils import extract_urls_from_text
+
 from core.configuration import Configuration
 from core.model_clients import (
     get_api_key_for_model,
@@ -27,7 +29,7 @@ from core.shared_utils import (
     get_today_str,
     normalize_mode_name,
 )
-from core.state import AgentState, ReportVerificationResult
+from core.state import AgentState
 from core.token_utils import (
     count_tokens,
     truncate_content_preserving_head_tail,
@@ -41,7 +43,6 @@ from pipeline.final_report_planning import build_report_blueprint
 from pipeline.final_report_text import (
     clean_section_supplement,
     contains_chinese,
-    insert_section_supplements,
     prune_unsupported_report_paragraphs,
     split_sources_section,
     strip_invalid_inline_reference_markers,
@@ -73,30 +74,37 @@ from pipeline.final_report_section_enrichment import (
     ground_section_body_with_evidence,
 )
 from pipeline.final_report_fallback import (
+    build_deterministic_fallback_result,
     build_deterministic_report,
     build_deterministic_report_from_contract,
     build_heuristic_terminal_section,
-    prepare_fallback_report_output,
+)
+from pipeline.final_report_state import (
+    build_failure_report_update,
+    build_success_report_update,
 )
 from pipeline.final_report_persistence import save_final_report_locally
 from pipeline.final_report_guardrails import build_structured_findings_guardrails
 from pipeline.final_report_grounding import (
-    apply_report_grounding,
     build_cluster_grounding_supplements,
-    build_section_reference_supplements,
     compute_coverage,
     ensure_sources_in_report,
-    measure_report_grounding,
 )
 from pipeline.final_report_verification import (
     effective_minimum_body_chars,
-    run_report_verification_repairs,
     verify_current_report_output,
     verify_report_output,
 )
 from pipeline.final_report_writer import call_report_writer
 from pipeline.final_report_orchestration import generate_parallel_report_from_contract
-from pipeline.final_report_finalization import finalize_report_for_verification
+from pipeline.final_report_contract import generate_report_contract_with_plan
+from pipeline.final_report_coverage_repair import apply_grounding_and_maybe_repair
+from pipeline.final_report_handoff import finalize_and_verify_report
+from pipeline.final_report_token_retry import handle_token_limit_retry
+from pipeline.final_report_postprocess import (
+    apply_reference_supplements_to_report,
+    resolve_report_length_policy,
+)
 from pipeline.final_report_repair import (
     apply_section_supplements_to_report_body,
     build_global_length_repair_prompt,
@@ -106,11 +114,9 @@ from pipeline.final_report_repair import (
     prepare_length_repair_output,
     prepare_single_repair_output,
     run_global_length_repair,
-    run_incremental_expansion,
-    run_monolithic_report_repair,
-    run_section_budget_repair,
     should_accept_length_repair,
 )
+from pipeline.final_report_length_repair import apply_length_repairs
 from pipeline.final_report_sections import (
     build_section_fallback_body,
     clean_heading_text,
@@ -139,14 +145,7 @@ from report.citations import (
 from report.contract import (
     build_fallback_report_contract,
     build_report_plan,
-    parse_report_contract_payload,
-    report_contract_looks_misaligned,
     should_enter_evidence_gap_mode,
-    should_run_monolithic_report_repair,
-)
-from report.rendering import (
-    extract_report_sections,
-    format_user_facing_report,
 )
 from report.sections import (
     build_cluster_packets_from_clusters,
@@ -155,12 +154,9 @@ from report.sections import (
     clean_generated_section_body,
     evaluate_section_quality,
     extract_tagged_block,
-    identify_underfilled_report_sections,
     merge_section_cluster_packets_with_topics,
 )
-from prompts.templates import (
-    final_report_contract_prompt,
-)
+from prompts.templates import final_report_contract_prompt
 
 logger = logging.getLogger("DeepResearch")
 
@@ -600,67 +596,46 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
     )
 
     async def generate_report_contract() -> dict[str, Any]:
-        nonlocal last_report_contract
+        nonlocal last_report_contract, last_report_plan
         research_brief_text = state.get("research_brief", "")
-        available_keys = list(section_evidence_packs.keys())
-        fallback_contract = build_fallback_report_contract(
-            research_brief_text,
-            available_keys,
-            max(0, int(configurable.final_report_min_chars or 0)),
-        )
-        if precomputed_report_contract.get("sections"):
-            last_report_contract = dict(precomputed_report_contract)
-            if report_contract_looks_misaligned(research_brief_text, last_report_contract):
-                logger.warning("预生成报告契约与用户请求不匹配，回退到本地短答契约")
-                last_report_contract = fallback_contract
-            build_report_plan_payload(last_report_contract)
-            return last_report_contract
-        if not configurable.final_report_parallel_sections_enabled:
-            last_report_contract = fallback_contract
-            build_report_plan_payload(last_report_contract)
-            return fallback_contract
-
-        contract_prompt = final_report_contract_prompt.format(
+        contract_result = await generate_report_contract_with_plan(
             research_brief=research_brief_text,
-            structured_findings=structured_findings_excerpt,
+            section_evidence_packs=section_evidence_packs,
+            precomputed_report_contract=precomputed_report_contract,
+            parallel_sections_enabled=configurable.final_report_parallel_sections_enabled,
+            min_chars=max(0, int(configurable.final_report_min_chars or 0)),
+            final_report_section_timeout_seconds=(
+                configurable.final_report_section_timeout_seconds
+            ),
+            structured_findings_excerpt=structured_findings_excerpt,
             structured_findings_guardrails=structured_findings_guardrails,
-            evidence_summary=evidence_summary_excerpt,
-            section_evidence_overview=section_overview_excerpt,
-            reference_list=prompt_fields["reference_list"]["text"],
+            evidence_summary_excerpt=evidence_summary_excerpt,
+            section_overview_excerpt=section_overview_excerpt,
+            reference_list_text=prompt_fields["reference_list"]["text"],
             report_blueprint=report_blueprint,
-            date=get_today_str(),
+            delivery_mode=delivery_mode,
+            coverage_ratio=planning_coverage_ratio,
+            fact_source_count=planning_fact_source_count,
+            reference_count=len(reference_lines),
+            hard_evidence_gap=hard_evidence_gap,
+            fallback_contract_builder=build_fallback_report_contract,
+            report_plan_builder=lambda contract, **kwargs: build_report_plan(
+                contract,
+                kwargs["delivery_mode"],
+                kwargs["section_evidence_packs"],
+                coverage_ratio=kwargs["coverage_ratio"],
+                fact_source_count=kwargs["fact_source_count"],
+                reference_count=kwargs["reference_count"],
+                hard_evidence_gap=kwargs["hard_evidence_gap"],
+            ),
+            contract_prompt_template=final_report_contract_prompt,
+            date_provider=get_today_str,
+            report_writer=report_writer,
+            contract_logger=logger,
         )
-        try:
-            raw_contract = await report_writer(
-                prompt=contract_prompt,
-                log_label="最终报告契约生成",
-                timeout_seconds=min(
-                    configurable.final_report_section_timeout_seconds,
-                    180,
-                ),
-            )
-            parsed_contract = parse_report_contract_payload(
-                raw_contract,
-                available_keys,
-                max(0, int(configurable.final_report_min_chars or 0)),
-            )
-            if parsed_contract:
-                if report_contract_looks_misaligned(research_brief_text, parsed_contract):
-                    logger.warning("模型报告契约与用户请求不匹配，回退到本地短答契约")
-                    parsed_contract = fallback_contract
-                logger.info(
-                    "最终报告契约生成成功: sections=%d",
-                    len(parsed_contract.get("sections") or []),
-                )
-                last_report_contract = parsed_contract
-                build_report_plan_payload(last_report_contract)
-                return parsed_contract
-            logger.warning("最终报告契约解析失败，使用默认契约")
-        except Exception as contract_error:
-            logger.warning("最终报告契约生成失败，使用默认契约: %s", contract_error)
-        last_report_contract = fallback_contract
-        build_report_plan_payload(last_report_contract)
-        return fallback_contract
+        last_report_contract = dict(contract_result["contract"])
+        last_report_plan = dict(contract_result["report_plan"])
+        return last_report_contract
 
     async def generate_section_body(
         section: dict[str, Any],
@@ -1022,110 +997,41 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
             report_with_appendix = final_report_raw_content
 
             coverage_threshold = configurable.evidence_coverage_threshold
-            (
-                coverage_ratio,
-                uncovered_clusters,
-                coverage_total,
-                covered_count,
-                body_reference_count,
-                minimum_body_references,
-            ) = measure_report_grounding(
-                final_report_raw_content,
-                evidence_clusters=evidence_clusters,
-                citation_map=citation_map,
-                reference_lines=reference_lines,
-            )
-            logger.info(
-                "最终报告证据覆盖率: ratio=%.2f covered=%d total=%d mode=%s body_reference_count=%d min_body_reference_count=%d",
-                coverage_ratio,
-                covered_count,
-                coverage_total,
-                "deterministic"
-                if used_deterministic_report
-                else ("parallel" if used_parallel_report else "monolithic"),
-                body_reference_count,
-                minimum_body_references,
-            )
-            (
-                report_with_appendix,
-                coverage_ratio,
-                uncovered_clusters,
-                coverage_total,
-                covered_count,
-                body_reference_count,
-            ) = apply_report_grounding(
-                report_with_appendix,
-                coverage_threshold_value=coverage_threshold,
+            coverage_repair_result = await apply_grounding_and_maybe_repair(
+                final_report_raw_content=final_report_raw_content,
+                report_with_appendix=report_with_appendix,
+                findings=findings,
+                used_deterministic_report=used_deterministic_report,
+                used_parallel_report=used_parallel_report,
+                hard_evidence_gap=hard_evidence_gap,
+                coverage_threshold=coverage_threshold,
                 evidence_clusters=evidence_clusters,
                 citation_map=citation_map,
                 reference_lines=reference_lines,
                 coverage_matrix=coverage_matrix,
                 fact_lookup=fact_lookup,
-                enforce_reference_floor=used_parallel_report,
+                active_contract_for_repair=(
+                    last_report_contract or precomputed_report_contract or {}
+                ),
+                source_fact_counts=source_fact_counts,
+                build_base_prompt=build_base_prompt,
+                configurable_model=configurable_model,
+                writer_model_config=writer_model_config,
+                repair_logger=logger,
             )
-
-            active_contract_for_repair = last_report_contract or precomputed_report_contract or {}
-            if should_run_monolithic_report_repair(
-                report_contract=active_contract_for_repair,
-                used_parallel_report=used_parallel_report,
-                hard_evidence_gap=hard_evidence_gap,
-                coverage_total=coverage_total,
-                coverage_ratio=coverage_ratio,
-                coverage_threshold=coverage_threshold,
-                body_reference_count=body_reference_count,
-                minimum_body_references=minimum_body_references,
-                reference_line_count=len(reference_lines),
-                fact_source_count=len(source_fact_counts),
-            ):
-                logger.warning(
-                    "分章并行报告证据锚定明显不足，尝试整稿修复: coverage_ratio=%.2f refs=%d/%d",
-                    coverage_ratio,
-                    body_reference_count,
-                    minimum_body_references,
-                )
-                try:
-                    monolithic_result = await run_monolithic_report_repair(
-                        final_report_prompt=build_base_prompt(findings),
-                        configurable_model=configurable_model,
-                        writer_model_config=writer_model_config,
-                        evidence_clusters=evidence_clusters,
-                        citation_map=citation_map,
-                        reference_lines=reference_lines,
-                        coverage_threshold=coverage_threshold,
-                        coverage_matrix=coverage_matrix,
-                        fact_lookup=fact_lookup,
-                        current_body_reference_count=body_reference_count,
-                        current_coverage_ratio=coverage_ratio,
-                    )
-                    if bool(monolithic_result["accepted"]):
-                        report_with_appendix = str(monolithic_result["report_with_appendix"])
-                        final_report_raw_content = str(monolithic_result["raw_content"])
-                        used_parallel_report = False
-                        coverage_ratio = float(monolithic_result["coverage_ratio"])
-                        uncovered_clusters = list(monolithic_result["uncovered_clusters"])
-                        coverage_total = int(monolithic_result["coverage_total"])
-                        covered_count = int(monolithic_result["covered_count"])
-                        body_reference_count = int(monolithic_result["body_reference_count"])
-                        logger.info(
-                            "整稿修复优于并行稿，采用修复结果: ratio=%.2f covered=%d total=%d body_reference_count=%d",
-                            coverage_ratio,
-                            covered_count,
-                            coverage_total,
-                            body_reference_count,
-                        )
-                    else:
-                        logger.warning(
-                            "整稿修复未优于并行稿，保留并行结果: parallel_ratio=%.2f monolithic_ratio=%.2f parallel_refs=%d monolithic_refs=%d",
-                            coverage_ratio,
-                            float(monolithic_result["coverage_ratio"]),
-                            body_reference_count,
-                            int(monolithic_result["body_reference_count"]),
-                        )
-                except Exception as monolithic_error:
-                    logger.info(
-                        "整稿修复不可用，继续保留并行结果: %s",
-                        monolithic_error,
-                    )
+            final_report_raw_content = str(
+                coverage_repair_result["final_report_raw_content"]
+            )
+            report_with_appendix = str(coverage_repair_result["report_with_appendix"])
+            used_parallel_report = bool(coverage_repair_result["used_parallel_report"])
+            coverage_ratio = float(coverage_repair_result["coverage_ratio"])
+            uncovered_clusters = list(coverage_repair_result["uncovered_clusters"])
+            coverage_total = int(coverage_repair_result["coverage_total"])
+            covered_count = int(coverage_repair_result["covered_count"])
+            body_reference_count = int(coverage_repair_result["body_reference_count"])
+            minimum_body_references = int(
+                coverage_repair_result["minimum_body_references"]
+            )
 
             if (
                 not used_deterministic_report
@@ -1184,147 +1090,42 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
             )
 
             active_report_contract = last_report_contract or precomputed_report_contract or {}
-            compact_answer_contract = bool(active_report_contract.get("compact_answer"))
-            target_min_chars = (
-                max(0, int(active_report_contract.get("target_min_chars") or 1200))
-                if compact_answer_contract
-                else max(0, int(configurable.final_report_min_chars or 0))
+            length_policy = resolve_report_length_policy(
+                active_report_contract,
+                configured_min_chars=int(configurable.final_report_min_chars or 0),
+                configured_expand_rounds=int(configurable.final_report_expand_rounds or 0),
             )
-            expand_rounds = (
-                0
-                if compact_answer_contract
-                and active_report_contract.get("allow_length_expansion") is False
-                else max(0, int(configurable.final_report_expand_rounds or 0))
+            target_min_chars = int(length_policy["target_min_chars"])
+            expand_rounds = int(length_policy["expand_rounds"])
+            final_report_content = await apply_length_repairs(
+                final_report_content=final_report_content,
+                target_min_chars=target_min_chars,
+                expand_rounds=expand_rounds,
+                used_deterministic_report=used_deterministic_report,
+                report_contract=last_report_contract or precomputed_report_contract,
+                section_evidence_packs_text=prompt_fields["section_evidence_packs"][
+                    "text"
+                ],
+                structured_findings_guardrails=structured_findings_guardrails,
+                reference_list=prompt_fields["reference_list"]["text"],
+                model_name=configurable.final_report_model,
+                configurable_model=configurable_model,
+                writer_model_config=writer_model_config,
+                reference_lines=reference_lines,
+                repair_logger=logger,
             )
-            if (
-                target_min_chars > 0
-                and not used_deterministic_report
-                and (last_report_contract or precomputed_report_contract)
-            ):
-                underfilled_sections = identify_underfilled_report_sections(
-                    final_report_content,
-                    last_report_contract or precomputed_report_contract,
-                    minimum_fill_ratio=0.68,
-                    minimum_shortfall_chars=450,
-                )
-                if underfilled_sections:
-                    current_body, _ = split_sources_section(final_report_content)
-                    logger.info(
-                        "最终报告章节预算不足，启用章节级补写: sections=%d current_chars=%d target_chars=%d",
-                        len(underfilled_sections),
-                        len(current_body),
-                        target_min_chars,
-                    )
-                    current_sections = extract_report_sections(final_report_content)
-                    try:
-                        repair_result = await run_section_budget_repair(
-                            current_body=current_body,
-                            underfilled_sections=underfilled_sections,
-                            rendered_sections=current_sections,
-                            section_evidence_packs_text=prompt_fields[
-                                "section_evidence_packs"
-                            ]["text"],
-                            structured_findings_guardrails=structured_findings_guardrails,
-                            reference_list=prompt_fields["reference_list"]["text"],
-                            model_name=configurable.final_report_model,
-                            configurable_model=configurable_model,
-                            writer_model_config=writer_model_config,
-                            reference_lines=reference_lines,
-                        )
-                        if repair_result["changed"]:
-                            final_report_content = str(repair_result["report_content"])
-                        else:
-                            logger.warning("最终报告章节预算修复未解析到有效补写内容")
-                    except Exception as section_repair_error:
-                        logger.warning(
-                            "最终报告章节预算修复失败，保留当前版本: %s",
-                            section_repair_error,
-                        )
 
-            # Optional expansion pass if the body is too short.
-            if target_min_chars > 0 and expand_rounds > 0 and not used_deterministic_report:
-                current_body, _ = split_sources_section(final_report_content)
-                if len(current_body) < target_min_chars:
-                    logger.info(
-                        "最终报告正文偏短，启用扩写: current_chars=%d target_chars=%d rounds=%d",
-                        len(current_body),
-                        target_min_chars,
-                        expand_rounds,
-                    )
-                try:
-                    expansion_result = await run_incremental_expansion(
-                        final_report_content=final_report_content,
-                        target_min_chars=target_min_chars,
-                        expand_rounds=expand_rounds,
-                        section_evidence_packs_text=prompt_fields[
-                            "section_evidence_packs"
-                        ]["text"],
-                        structured_findings_guardrails=structured_findings_guardrails,
-                        reference_list=prompt_fields["reference_list"]["text"],
-                        model_name=configurable.final_report_model,
-                        configurable_model=configurable_model,
-                        writer_model_config=writer_model_config,
-                        reference_lines=reference_lines,
-                    )
-                    if expansion_result["changed"]:
-                        final_report_content = str(expansion_result["report_content"])
-                    elif expansion_result["stopped_reason"] == "empty_response":
-                        logger.warning("最终报告扩写返回空内容，停止扩写")
-                    elif expansion_result["stopped_reason"] == "no_valid_supplements":
-                        logger.warning("最终报告增量扩写未解析到有效补充内容，停止扩写")
-                except Exception as expand_error:
-                    logger.warning(
-                        "最终报告扩写失败，保留原始版本: %s",
-                        expand_error,
-                    )
+            final_report_content = apply_reference_supplements_to_report(
+                final_report_content,
+                used_deterministic_report=used_deterministic_report,
+                reference_lines=reference_lines,
+                section_cluster_packets=section_cluster_packets,
+            )
 
-            if not used_deterministic_report:
-                body_before_reference_expansion, _ = split_sources_section(final_report_content)
-                reference_supplements = build_section_reference_supplements(
-                    body_before_reference_expansion,
-                    reference_lines=reference_lines,
-                    section_cluster_packets=section_cluster_packets,
-                    max_sections=5,
-                )
-                if reference_supplements:
-                    expanded_body = insert_section_supplements(
-                        body_before_reference_expansion,
-                        reference_supplements,
-                    )
-                    final_report_content = ensure_sources_in_report(
-                        expanded_body,
-                        reference_lines,
-                    )
-
-            finalization_result = finalize_report_for_verification(
+            handoff_result = await finalize_and_verify_report(
                 final_report_content=final_report_content,
                 reference_lines=reference_lines,
                 allowed_report_context=allowed_report_context,
-            )
-            if int(finalization_result["removed_after_expansion"]) > 0:
-                logger.warning(
-                    "最终报告在定稿阶段移除了疑似未锚定细节段落: removed=%d",
-                    int(finalization_result["removed_after_expansion"]),
-                )
-            if int(finalization_result["invalid_marker_count"]) > 0:
-                logger.warning(
-                    "最终报告清除了未解析的伪引用标记: count=%d",
-                    int(finalization_result["invalid_marker_count"]),
-                )
-            if int(finalization_result["invalid_numeric_ref_count"]) > 0:
-                logger.warning(
-                    "最终报告清除了无效数字引用: count=%d",
-                    int(finalization_result["invalid_numeric_ref_count"]),
-                )
-            final_report_content = str(finalization_result["report_content"])
-            logger.info(
-                "最终报告引用统计: body_reference_count=%d sources_section_lines=%d",
-                int(finalization_result["final_reference_count"]),
-                int(finalization_result["sources_section_line_count"]),
-            )
-            final_report_content = format_user_facing_report(final_report_content)
-            verification_repair_result = await run_report_verification_repairs(
-                final_report_content=final_report_content,
                 report_contract=last_report_contract or precomputed_report_contract,
                 current_report_verifier=current_report_verifier,
                 report_verifier_enabled=configurable.report_verifier_enabled,
@@ -1342,20 +1143,10 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
                 model_name=configurable.final_report_model,
                 configurable_model=configurable_model,
                 writer_model_config=writer_model_config,
-                reference_lines=reference_lines,
-                repair_logger=logger,
+                handoff_logger=logger,
             )
-            final_report_content = str(verification_repair_result["report_content"])
-            last_report_verification = dict(
-                verification_repair_result["report_verification"]
-            )
-            report_urls_after = extract_urls_from_text(final_report_content)
-            if report_urls_after:
-                logger.info(
-                    "最终报告URL补齐完成: report_urls=%d",
-                    len(report_urls_after),
-                )
-            final_report_message = AIMessage(content=final_report_content)
+            final_report_content = str(handoff_result["final_report_content"])
+            last_report_verification = dict(handoff_result["report_verification"])
 
             logger.info(final_report_content)
 
@@ -1363,231 +1154,129 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
             # 返回成功的报告生成
             logger.info("最终报告生成成功！")
 
-            # Save report to local file
-            # === 新增：保存报告到本地文件 ===
-            try:
-                save_final_report_locally(final_report_content, state, configurable.output_directory, logger)
-            except Exception as error:
-                logger.error(f"保存本地文件失败: {error}")
-
-            latest_section_attempt_summary = build_section_attempt_summary(section_attempt_records)
-            return {
-                "final_report": final_report_content,
-                "report_verification": last_report_verification,
-                "section_attempt_summary": latest_section_attempt_summary,
-                "report_contract": last_report_contract or precomputed_report_contract,
-                "report_plan": last_report_plan,
-                "messages": [final_report_message],
-                **cleared_state,
-            }
+            return build_success_report_update(
+                final_report_content=final_report_content,
+                report_verification=last_report_verification,
+                report_contract=last_report_contract or precomputed_report_contract,
+                report_plan=last_report_plan,
+                section_attempt_records=section_attempt_records,
+                section_attempt_summary_builder=build_section_attempt_summary,
+                state=state,
+                output_directory=configurable.output_directory,
+                cleared_state=cleared_state,
+                report_saver=save_final_report_locally,
+                update_logger=logger,
+            )
 
         except asyncio.TimeoutError:
             logger.error("最终报告生成超时，终止本次生成流程")
-            fallback_contract = last_report_contract or build_fallback_report_contract(
-                state.get("research_brief", ""),
-                list(section_evidence_packs.keys()),
-                max(0, int(configurable.final_report_min_chars or 0)),
-            )
-            fallback_report = deterministic_report_builder(
-                fallback_contract,
-                note=(
+            return build_deterministic_fallback_result(
+                state=state,
+                section_titles=list(section_evidence_packs.keys()),
+                min_chars=max(0, int(configurable.final_report_min_chars or 0)),
+                existing_contract=last_report_contract,
+                fallback_contract_builder=build_fallback_report_contract,
+                deterministic_report_builder=deterministic_report_builder,
+                fallback_note=(
                     "写作阶段超时，因此以下文本回退为只保留已登记证据的确定性版本。"
                     if contains_chinese(str(state.get("research_brief", "") or ""))
                     else "The writing stage timed out, so the text below falls back to a deterministic version that keeps only registered evidence."
                 ),
-            )
-            fallback_report_output = prepare_fallback_report_output(
-                fallback_report=fallback_report,
                 reference_lines=reference_lines,
+                output_directory=configurable.output_directory,
+                report_verifier=current_report_verifier,
+                report_plan=last_report_plan,
+                report_plan_builder=build_report_plan_payload,
+                cleared_state=cleared_state,
+                report_saver=save_final_report_locally,
+                failure_final_report_content="最终报告生成超时，请稍后重试。",
+                failure_message_content="最终报告生成超时",
+                verification_mode=delivery_mode,
+                verification_reasons=["final_report_timeout"],
+                update_logger=logger,
             )
-            if fallback_report_output is not None:
-                fallback_report = fallback_report_output
-                try:
-                    save_final_report_locally(fallback_report, state, configurable.output_directory, logger)
-                except Exception as error:
-                    logger.error(f"保存回退报告失败: {error}")
-                return {
-                    "final_report": fallback_report,
-                    "report_verification": current_report_verifier(
-                        fallback_report,
-                        fallback_contract,
-                    ),
-                    "report_contract": fallback_contract,
-                    "report_plan": last_report_plan or build_report_plan_payload(fallback_contract),
-                    "messages": [AIMessage(content=fallback_report)],
-                    **cleared_state,
-                }
-            return {
-                "final_report": "最终报告生成超时，请稍后重试。",
-                "report_verification": ReportVerificationResult(
-                    passes=False,
-                    mode=delivery_mode,
-                    rewrite_applied=False,
-                    reasons=["final_report_timeout"],
-                ).model_dump(),
-                "report_contract": fallback_contract,
-                "report_plan": last_report_plan or build_report_plan_payload(fallback_contract),
-                "messages": [AIMessage(content="最终报告生成超时")],
-                **cleared_state,
-            }
         except Exception as e:
             # Handle token limit exceeded errors with progressive truncation
             # 通过渐进式截断处理令牌超限错误
             if is_token_limit_exceeded(e, configurable.final_report_model):
                 logger.warning(f"生成报告时 Token 超限，尝试截断上下文: {e}")
-                current_retry += 1
-
-                if current_retry == 1:
-                    # First retry: determine initial truncation limit
-                    if not input_token_limit and not context_token_limit:
-                        _, extracted_limit, limit_scope = extract_token_limits(str(e))
-                        if limit_scope == "input":
-                            input_token_limit = extracted_limit
-                        elif limit_scope == "context":
-                            context_token_limit = extracted_limit
-                    if not input_token_limit and not context_token_limit:
-                        logger.error("无法确定模型 Token 限制，无法继续。")
-                        return {
-                            "final_report": f"Error generating final report: Token limit exceeded, however, we could not determine the model's maximum context length. Please update the model map in core/utils.py with this information. {e}",
-                            "report_plan": last_report_plan,
-                            "messages": [
-                                AIMessage(
-                                    content="Report generation failed due to token limits"
-                                )
-                            ],
-                            **cleared_state,
-                        }
-                else:
-                    # Subsequent retries: reduce by 10% each time
-                    # 后续重试：每次减少10%
-                    findings_token_limit = int(findings_token_limit * 0.9)
-
-                base_prompt_tokens = compact_prompt_fields_to_budget(
-                    prompt_fields,
-                    prompt_budget,
-                    configurable.final_report_model,
-                    build_base_prompt,
+                retry_result = handle_token_limit_retry(
+                    error=e,
+                    model_name=configurable.final_report_model,
+                    current_retry=current_retry,
+                    input_token_limit=input_token_limit,
+                    context_token_limit=context_token_limit,
+                    findings_token_limit=findings_token_limit,
+                    prompt_budget=prompt_budget,
+                    max_output_tokens=max_output_tokens,
+                    prompt_fields=prompt_fields,
+                    findings=findings,
+                    build_base_prompt=build_base_prompt,
+                    cleared_state=cleared_state,
+                    report_plan=last_report_plan,
                 )
-                base_prompt = build_base_prompt("")
-                if base_prompt_tokens is None:
-                    base_prompt_tokens = count_tokens(
-                        base_prompt, configurable.final_report_model
-                    )
-                prompt_budget = compute_prompt_budget(input_token_limit, context_token_limit, max_output_tokens)
-                findings_token_limit = min(
-                    findings_token_limit,
-                    max(1000, (prompt_budget or 0) - base_prompt_tokens),
-                )
-                if findings_token_limit < 1000:
-                    fallback_limit = input_token_limit or context_token_limit
-                    findings_token_limit = max(1000, fallback_limit // 4)
-
-                # Truncate findings and retry
-                # 截断发现并重试
-                findings = truncate_findings_preserving_sources(
-                    findings, findings_token_limit, configurable.final_report_model
-                )
+                current_retry = int(retry_result["current_retry"])
+                input_token_limit = retry_result["input_token_limit"]
+                context_token_limit = retry_result["context_token_limit"]
+                findings_token_limit = int(retry_result["findings_token_limit"])
+                prompt_budget = retry_result["prompt_budget"]
+                findings = str(retry_result["findings"])
+                if not bool(retry_result["should_continue"]):
+                    logger.error("无法确定模型 Token 限制，无法继续。")
+                    return retry_result["failure_update"]
                 continue
             else:
                 # Non-token-limit error: return error immediately
                 # 非令牌限制错误：立即返回错误
                 logger.error(f"生成报告时发生未知错误: {e}")
                 logger.exception("完整堆栈:")
-                fallback_contract = last_report_contract or build_fallback_report_contract(
-                    state.get("research_brief", ""),
-                    list(section_evidence_packs.keys()),
-                    max(0, int(configurable.final_report_min_chars or 0)),
-                )
-                fallback_report = deterministic_report_builder(
-                    fallback_contract,
-                    note=(
+                return build_deterministic_fallback_result(
+                    state=state,
+                    section_titles=list(section_evidence_packs.keys()),
+                    min_chars=max(0, int(configurable.final_report_min_chars or 0)),
+                    existing_contract=last_report_contract,
+                    fallback_contract_builder=build_fallback_report_contract,
+                    deterministic_report_builder=deterministic_report_builder,
+                    fallback_note=(
                         "写作模型在生成过程中失败，因此本稿回退为只保留已登记证据的确定性版本。"
                         if contains_chinese(str(state.get("research_brief", "") or ""))
                         else "The writer failed during generation, so this draft falls back to a deterministic version that keeps only registered evidence."
                     ),
-                )
-                fallback_report_output = prepare_fallback_report_output(
-                    fallback_report=fallback_report,
                     reference_lines=reference_lines,
+                    output_directory=configurable.output_directory,
+                    report_verifier=current_report_verifier,
+                    report_plan=last_report_plan,
+                    report_plan_builder=build_report_plan_payload,
+                    cleared_state=cleared_state,
+                    report_saver=save_final_report_locally,
+                    failure_final_report_content=f"Error generating final report: {e}",
+                    failure_message_content="Report generation failed due to an error",
+                    verification_mode=delivery_mode,
+                    verification_reasons=["final_report_error"],
+                    update_logger=logger,
                 )
-                if fallback_report_output is not None:
-                    fallback_report = fallback_report_output
-                    try:
-                        save_final_report_locally(fallback_report, state, configurable.output_directory, logger)
-                    except Exception as error:
-                        logger.error(f"保存回退报告失败: {error}")
-                    return {
-                        "final_report": fallback_report,
-                        "report_verification": current_report_verifier(
-                            fallback_report,
-                            fallback_contract,
-                        ),
-                        "report_contract": fallback_contract,
-                        "report_plan": last_report_plan or build_report_plan_payload(fallback_contract),
-                        "messages": [AIMessage(content=fallback_report)],
-                        **cleared_state,
-                    }
-                return {
-                    "final_report": f"Error generating final report: {e}",
-                    "report_verification": ReportVerificationResult(
-                        passes=False,
-                        mode=delivery_mode,
-                        rewrite_applied=False,
-                        reasons=["final_report_error"],
-                    ).model_dump(),
-                    "report_contract": fallback_contract,
-                    "report_plan": last_report_plan or build_report_plan_payload(fallback_contract),
-                    "messages": [
-                        AIMessage(content="Report generation failed due to an error")
-                    ],
-                    **cleared_state,
-                }
 
     # Step 4: Return failure result if all retries exhausted
     # 步骤4: 如果所有重试都耗尽则返回失败结果
     logger.error("生成报告重试次数耗尽。")
-    fallback_contract = last_report_contract or build_fallback_report_contract(
-        state.get("research_brief", ""),
-        list(section_evidence_packs.keys()),
-        max(0, int(configurable.final_report_min_chars or 0)),
-    )
-    fallback_report = deterministic_report_builder(
-        fallback_contract,
-        note=evidence_gap_note,
-    )
-    fallback_report_output = prepare_fallback_report_output(
-        fallback_report=fallback_report,
+    return build_deterministic_fallback_result(
+        state=state,
+        section_titles=list(section_evidence_packs.keys()),
+        min_chars=max(0, int(configurable.final_report_min_chars or 0)),
+        existing_contract=last_report_contract,
+        fallback_contract_builder=build_fallback_report_contract,
+        deterministic_report_builder=deterministic_report_builder,
+        fallback_note=evidence_gap_note,
         reference_lines=reference_lines,
+        output_directory=configurable.output_directory,
+        report_verifier=current_report_verifier,
+        report_plan=last_report_plan,
+        report_plan_builder=build_report_plan_payload,
+        cleared_state=cleared_state,
+        report_saver=save_final_report_locally,
+        failure_final_report_content="Error generating final report: Maximum retries exceeded",
+        failure_message_content="Report generation failed after maximum retries",
+        verification_mode=delivery_mode,
+        verification_reasons=["final_report_max_retries_exceeded"],
+        update_logger=logger,
     )
-    if fallback_report_output is not None:
-        fallback_report = fallback_report_output
-        try:
-            save_final_report_locally(fallback_report, state, configurable.output_directory, logger)
-        except Exception as error:
-            logger.error(f"保存回退报告失败: {error}")
-        return {
-            "final_report": fallback_report,
-            "report_verification": current_report_verifier(
-                fallback_report,
-                fallback_contract,
-            ),
-            "report_contract": fallback_contract,
-            "report_plan": last_report_plan or build_report_plan_payload(fallback_contract),
-            "messages": [AIMessage(content=fallback_report)],
-            **cleared_state,
-        }
-    return {
-        "final_report": "Error generating final report: Maximum retries exceeded",
-        "report_verification": ReportVerificationResult(
-            passes=False,
-            mode=delivery_mode,
-            rewrite_applied=False,
-            reasons=["final_report_max_retries_exceeded"],
-        ).model_dump(),
-        "report_contract": fallback_contract,
-        "report_plan": last_report_plan or build_report_plan_payload(fallback_contract),
-        "messages": [
-            AIMessage(content="Report generation failed after maximum retries")
-        ],
-        **cleared_state,
-    }

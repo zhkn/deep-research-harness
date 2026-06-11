@@ -159,33 +159,40 @@ def test_final_report_repair_helpers_live_in_repair_module() -> None:
         is final_report_repair.prepare_single_repair_output
     )
     assert (
-        final_report.run_section_budget_repair
-        is final_report_repair.run_section_budget_repair
-    )
-    assert (
-        final_report.run_incremental_expansion
-        is final_report_repair.run_incremental_expansion
-    )
-    assert (
         final_report.run_global_length_repair
         is final_report_repair.run_global_length_repair
     )
+
+
+def test_final_report_length_repair_helpers_live_in_length_repair_module() -> None:
+    from pipeline import final_report, final_report_length_repair
+
     assert (
-        final_report.run_monolithic_report_repair
-        is final_report_repair.run_monolithic_report_repair
+        final_report_length_repair.apply_length_repairs.__module__
+        == "pipeline.final_report_length_repair"
     )
+    assert final_report.apply_length_repairs is final_report_length_repair.apply_length_repairs
 
 
 def test_final_report_finalization_helpers_live_in_finalization_module() -> None:
-    from pipeline import final_report, final_report_finalization
+    from pipeline import final_report_finalization
 
     assert (
         final_report_finalization.finalize_report_for_verification.__module__
         == "pipeline.final_report_finalization"
     )
+
+
+def test_final_report_handoff_helpers_live_in_handoff_module() -> None:
+    from pipeline import final_report, final_report_handoff
+
     assert (
-        final_report.finalize_report_for_verification
-        is final_report_finalization.finalize_report_for_verification
+        final_report_handoff.finalize_and_verify_report.__module__
+        == "pipeline.final_report_handoff"
+    )
+    assert (
+        final_report.finalize_and_verify_report
+        is final_report_handoff.finalize_and_verify_report
     )
 
 
@@ -198,6 +205,32 @@ def test_final_report_budget_helpers_live_in_budget_module() -> None:
     assert final_report.extract_token_limits is final_report_budget.extract_token_limits
     assert final_report.compute_safety_tokens is final_report_budget.compute_safety_tokens
     assert final_report.compute_prompt_budget is final_report_budget.compute_prompt_budget
+
+
+def test_final_report_token_retry_helpers_live_in_token_retry_module() -> None:
+    from pipeline import final_report, final_report_token_retry
+
+    assert (
+        final_report_token_retry.handle_token_limit_retry.__module__
+        == "pipeline.final_report_token_retry"
+    )
+    assert (
+        final_report.handle_token_limit_retry
+        is final_report_token_retry.handle_token_limit_retry
+    )
+
+
+def test_final_report_contract_helpers_live_in_contract_module() -> None:
+    from pipeline import final_report, final_report_contract
+
+    assert (
+        final_report_contract.generate_report_contract_with_plan.__module__
+        == "pipeline.final_report_contract"
+    )
+    assert (
+        final_report.generate_report_contract_with_plan
+        is final_report_contract.generate_report_contract_with_plan
+    )
 
 
 def test_final_report_text_helpers_live_in_text_module() -> None:
@@ -216,7 +249,6 @@ def test_final_report_text_helpers_live_in_text_module() -> None:
         final_report.strip_invalid_inline_reference_markers
         is final_report_text.strip_invalid_inline_reference_markers
     )
-    assert final_report.insert_section_supplements is final_report_text.insert_section_supplements
 
 
 def test_final_report_source_helpers_live_in_sources_module() -> None:
@@ -292,12 +324,13 @@ def test_final_report_grounding_helpers_live_in_grounding_module() -> None:
         final_report.build_cluster_grounding_supplements
         is final_report_grounding.build_cluster_grounding_supplements
     )
-    assert (
-        final_report.build_section_reference_supplements
-        is final_report_grounding.build_section_reference_supplements
-    )
-    assert final_report.measure_report_grounding is final_report_grounding.measure_report_grounding
-    assert final_report.apply_report_grounding is final_report_grounding.apply_report_grounding
+
+
+def test_final_report_url_extraction_helper_is_bound() -> None:
+    import researcher_loop_utils
+    from pipeline import final_report
+
+    assert final_report.extract_urls_from_text is researcher_loop_utils.extract_urls_from_text
 
 
 def test_final_report_verification_helpers_live_in_verification_module() -> None:
@@ -328,10 +361,6 @@ def test_final_report_verification_helpers_live_in_verification_module() -> None
         final_report.effective_minimum_body_chars
         is final_report_verification.effective_minimum_body_chars
     )
-    assert (
-        final_report.run_report_verification_repairs
-        is final_report_verification.run_report_verification_repairs
-    )
 
 
 def test_final_report_writer_helpers_live_in_writer_module() -> None:
@@ -339,6 +368,61 @@ def test_final_report_writer_helpers_live_in_writer_module() -> None:
 
     assert final_report_writer.call_report_writer.__module__ == "pipeline.final_report_writer"
     assert final_report.call_report_writer is final_report_writer.call_report_writer
+
+
+def test_final_report_state_helpers_live_in_state_module() -> None:
+    from pipeline import final_report, final_report_state
+
+    assert (
+        final_report_state.build_success_report_update.__module__
+        == "pipeline.final_report_state"
+    )
+    assert (
+        final_report_state.build_failure_report_update.__module__
+        == "pipeline.final_report_state"
+    )
+    assert (
+        final_report.build_success_report_update
+        is final_report_state.build_success_report_update
+    )
+    assert (
+        final_report.build_failure_report_update
+        is final_report_state.build_failure_report_update
+    )
+
+
+def test_final_report_postprocess_helpers_live_in_postprocess_module() -> None:
+    from pipeline import final_report, final_report_postprocess
+
+    assert (
+        final_report_postprocess.resolve_report_length_policy.__module__
+        == "pipeline.final_report_postprocess"
+    )
+    assert (
+        final_report_postprocess.apply_reference_supplements_to_report.__module__
+        == "pipeline.final_report_postprocess"
+    )
+    assert (
+        final_report.resolve_report_length_policy
+        is final_report_postprocess.resolve_report_length_policy
+    )
+    assert (
+        final_report.apply_reference_supplements_to_report
+        is final_report_postprocess.apply_reference_supplements_to_report
+    )
+
+
+def test_final_report_coverage_repair_helpers_live_in_coverage_repair_module() -> None:
+    from pipeline import final_report, final_report_coverage_repair
+
+    assert (
+        final_report_coverage_repair.apply_grounding_and_maybe_repair.__module__
+        == "pipeline.final_report_coverage_repair"
+    )
+    assert (
+        final_report.apply_grounding_and_maybe_repair
+        is final_report_coverage_repair.apply_grounding_and_maybe_repair
+    )
 
 
 def test_final_report_section_helpers_live_in_sections_module() -> None:
@@ -483,6 +567,14 @@ def test_final_report_fallback_helpers_live_in_fallback_module() -> None:
         == "pipeline.final_report_fallback"
     )
     assert (
+        final_report_fallback.build_fallback_report_update.__module__
+        == "pipeline.final_report_fallback"
+    )
+    assert (
+        final_report_fallback.build_deterministic_fallback_result.__module__
+        == "pipeline.final_report_fallback"
+    )
+    assert (
         final_report_fallback.build_heuristic_terminal_section.__module__
         == "pipeline.final_report_fallback"
     )
@@ -507,8 +599,8 @@ def test_final_report_fallback_helpers_live_in_fallback_module() -> None:
         is final_report_fallback.build_deterministic_report
     )
     assert (
-        final_report.prepare_fallback_report_output
-        is final_report_fallback.prepare_fallback_report_output
+        final_report.build_deterministic_fallback_result
+        is final_report_fallback.build_deterministic_fallback_result
     )
 
 

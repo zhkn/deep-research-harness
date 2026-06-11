@@ -179,11 +179,51 @@ def test_researcher_routing_helpers_live_in_routing_module() -> None:
         == "modules.researcher_routing"
     )
     assert (
+        researcher_routing.route_continue_research_loop.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_low_signal_search_handoff.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
         researcher_routing.route_model_timeout_handoff.__module__
         == "modules.researcher_routing"
     )
     assert (
         researcher_routing.route_repair_budget_exhausted.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_review_disabled.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_review_attempts_exhausted.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_review_failed.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_review_fallback_failed.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_review_fallback_passed.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_review_error_compression.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_review_passed.__module__
+        == "modules.researcher_routing"
+    )
+    assert (
+        researcher_routing.route_review_soft_failed.__module__
         == "modules.researcher_routing"
     )
     assert (
@@ -195,12 +235,52 @@ def test_researcher_routing_helpers_live_in_routing_module() -> None:
         is researcher_routing.route_completed_research_handoff
     )
     assert (
+        researcher_module.route_continue_research_loop
+        is researcher_routing.route_continue_research_loop
+    )
+    assert (
+        researcher_module.route_low_signal_search_handoff
+        is researcher_routing.route_low_signal_search_handoff
+    )
+    assert (
         researcher_module.route_model_timeout_handoff
         is researcher_routing.route_model_timeout_handoff
     )
     assert (
         researcher_module.route_repair_budget_exhausted
         is researcher_routing.route_repair_budget_exhausted
+    )
+    assert (
+        researcher_module.route_review_disabled
+        is researcher_routing.route_review_disabled
+    )
+    assert (
+        researcher_module.route_review_attempts_exhausted
+        is researcher_routing.route_review_attempts_exhausted
+    )
+    assert (
+        researcher_module.route_review_failed
+        is researcher_routing.route_review_failed
+    )
+    assert (
+        researcher_module.route_review_fallback_failed
+        is researcher_routing.route_review_fallback_failed
+    )
+    assert (
+        researcher_module.route_review_fallback_passed
+        is researcher_routing.route_review_fallback_passed
+    )
+    assert (
+        researcher_module.route_review_error_compression
+        is researcher_routing.route_review_error_compression
+    )
+    assert (
+        researcher_module.route_review_passed
+        is researcher_routing.route_review_passed
+    )
+    assert (
+        researcher_module.route_review_soft_failed
+        is researcher_routing.route_review_soft_failed
     )
 
 

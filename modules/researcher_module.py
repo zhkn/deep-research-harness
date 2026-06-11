@@ -69,9 +69,19 @@ from modules.researcher_response import (
 )
 from modules.researcher_routing import (
     route_completed_research_handoff,
+    route_continue_research_loop,
+    route_low_signal_search_handoff,
     route_model_timeout_handoff,
     route_missing_tool_calls,
     route_repair_budget_exhausted,
+    route_review_attempts_exhausted,
+    route_review_disabled,
+    route_review_error_compression,
+    route_review_failed,
+    route_review_fallback_failed,
+    route_review_fallback_passed,
+    route_review_passed,
+    route_review_soft_failed,
 )
 from modules.researcher_loop import (
     compute_context_input_budget,
@@ -545,70 +555,37 @@ async def researcher_tools(
         )
 
     if next_low_signal_streak >= 2:
-        gap_message = (
-            f"连续 {next_low_signal_streak} 轮搜索未获得可用外部来源或有效证据，"
-            "为避免 researcher 空转，提前结束检索并直接进入轻量压缩。"
-        )
-        logger.info(
-            f"researcher[{researcher_id} - {role.upper()}] {gap_message}"
-        )
-        emit_search_observation_assessment(
-            researcher_id,
-            role,
-            search_tool_calls_this_round,
-            low_signal_search_calls_this_round,
-            search_observation_summaries,
-            "compress",
-        )
-        emit_researcher_trace(
-            researcher_id,
-            role,
-            "handoff_compress",
-            reason="low_signal_search_streak",
-            tool_call_iterations=current_iteration,
+        return route_low_signal_search_handoff(
+            researcher_id=researcher_id,
+            role=role,
+            review_seed_messages=review_seed_messages,
+            tool_outputs=tool_outputs,
+            accumulated_raw_notes=accumulated_raw_notes,
+            update_repair_state=update_repair_state,
+            search_tool_calls_this_round=search_tool_calls_this_round,
+            low_signal_search_calls_this_round=low_signal_search_calls_this_round,
+            search_observation_summaries=search_observation_summaries,
+            current_iteration=current_iteration,
             low_signal_search_streak=next_low_signal_streak,
-        )
-        return Command(
-            goto="compress_research",
-            update={
-                "researcher_messages": review_seed_messages
-                + tool_outputs
-                + [SystemMessage(content=gap_message)],
-                "raw_notes": extend_researcher_raw_notes(
-                    accumulated_raw_notes,
-                    [SystemMessage(content=gap_message)],
-                ),
-                "researcher_retry_count": 0,
-                "skip_review_due_to_low_signal": True,
-                **update_repair_state,
-            },
+            observation_emitter=emit_search_observation_assessment,
+            raw_notes_extender=extend_researcher_raw_notes,
+            route_logger=logger,
         )
 
-    logger.info(f"[{role.upper()}] {topic_summary}... - 继续研究，已完成工具执行")
-    emit_search_observation_assessment(
-        researcher_id,
-        role,
-        search_tool_calls_this_round,
-        low_signal_search_calls_this_round,
-        search_observation_summaries,
-        "continue",
-    )
-    emit_researcher_trace(
-        researcher_id,
-        role,
-        "loop_continue",
-        tool_call_iterations=current_iteration,
+    return route_continue_research_loop(
+        researcher_id=researcher_id,
+        role=role,
+        topic_summary=topic_summary,
+        tool_outputs=tool_outputs,
+        accumulated_raw_notes=accumulated_raw_notes,
+        update_repair_state=update_repair_state,
+        search_tool_calls_this_round=search_tool_calls_this_round,
+        low_signal_search_calls_this_round=low_signal_search_calls_this_round,
+        search_observation_summaries=search_observation_summaries,
+        current_iteration=current_iteration,
         tool_call_count=len(tool_calls),
-    )
-
-    return Command(
-        goto="researcher",
-        update={
-            "researcher_messages": tool_outputs,
-            "raw_notes": accumulated_raw_notes,
-            "researcher_retry_count": 0,
-            **update_repair_state,
-        },
+        observation_emitter=emit_search_observation_assessment,
+        route_logger=logger,
     )
 
 
@@ -635,8 +612,7 @@ async def review_research(
     configurable = Configuration.from_runnable_config(config)
 
     if not configurable.enable_research_review:
-        logger.info("研究审查已禁用，直接进入压缩阶段")
-        return Command(goto="compress_research")
+        return route_review_disabled(route_logger=logger)
 
     review_count = state.get("review_count", 0)
     max_attempts = configurable.max_research_review_attempts
@@ -648,15 +624,10 @@ async def review_research(
     )
 
     if review_count >= max_attempts:
-        logger.warning(f"已达到最大审查次数 ({max_attempts})，进入压缩阶段")
-        return Command(
-            goto="compress_research",
-            update={
-                "last_review_decision": "fail",
-                "review_feedback": "已达到最大审查次数",
-                "review_count": review_count + 1,
-                "in_repair_mode": False,
-            },
+        return route_review_attempts_exhausted(
+            review_count=review_count,
+            max_attempts=max_attempts,
+            route_logger=logger,
         )
 
     researcher_messages = state.get("researcher_messages", [])
@@ -740,37 +711,18 @@ async def review_research(
                 and not repair_budget_exhausted_now
             )
             if allow_soft_fail:
-                merged_feedback = (
-                    f"{review_result.feedback}\n\n质量增强建议：\n"
-                    + "\n".join(f"- {issue}" for issue in soft_fail_issues)
-                )
-                guidance_message = (
-                    "请继续补充研究以提升报告效果（准确性/丰富性/专业性）：\n"
-                    + "\n".join(f"- {issue}" for issue in soft_fail_issues)
-                    + "\n仅允许本轮补证，完成后再调用 ResearchComplete。"
-                )
-                logger.info(
-                    "审查软失败：进入补证轮次（%s/%s）",
-                    soft_fail_rounds_used + 1,
-                    soft_fail_round_cap,
-                )
-                emit_researcher_trace(
-                    researcher_id,
-                    role,
-                    "review_result",
-                    status="soft_fail",
-                    confidence=review_result.confidence_score,
-                    review_count=review_count + 1,
-                )
-                return Command(
-                    goto="researcher",
-                    update={
-                        "researcher_messages": [SystemMessage(content=guidance_message)],
-                        "review_feedback": merged_feedback,
-                        "last_review_decision": "fail",
-                        "review_count": review_count + 1,
-                        "in_repair_mode": in_repair_mode or main_budget_exhausted,
-                    },
+                return route_review_soft_failed(
+                    researcher_id=researcher_id,
+                    role=role,
+                    feedback=review_result.feedback,
+                    confidence_score=review_result.confidence_score,
+                    soft_fail_issues=soft_fail_issues,
+                    review_count=review_count,
+                    soft_fail_rounds_used=soft_fail_rounds_used,
+                    soft_fail_round_cap=soft_fail_round_cap,
+                    in_repair_mode=in_repair_mode,
+                    main_budget_exhausted=main_budget_exhausted,
+                    route_logger=logger,
                 )
 
             if soft_fail_issues:
@@ -779,35 +731,26 @@ async def review_research(
                     len(soft_fail_issues),
                 )
 
-            logger.info("审查通过，进入压缩阶段")
-            emit_researcher_trace(
-                researcher_id,
-                role,
-                "review_result",
-                status="pass",
-                confidence=review_result.confidence_score,
-                review_count=review_count + 1,
-            )
-            return Command(
-                goto="compress_research",
-                update={
-                    "last_review_decision": "pass",
-                    "review_count": review_count + 1,
-                    "in_repair_mode": False,
-                },
+            return route_review_passed(
+                researcher_id=researcher_id,
+                role=role,
+                confidence_score=review_result.confidence_score,
+                review_count=review_count,
+                route_logger=logger,
             )
         else:
-            logger.info(f"审查未通过: {review_result.feedback}")
-            logger.info(f"具体问题: {', '.join(review_result.specific_issues)}")
-            emit_researcher_trace(
-                researcher_id,
-                role,
-                "review_result",
-                status="fail",
-                confidence=review_result.confidence_score,
-                review_count=review_count + 1,
+            return route_review_failed(
+                review_result=review_result,
+                researcher_id=researcher_id,
+                role=role,
+                feedback=review_result.feedback,
+                specific_issues=review_result.specific_issues,
+                confidence_score=review_result.confidence_score,
+                review_count=review_count,
+                failure_context=review_failure_context,
+                failure_handler=handle_review_failure,
+                route_logger=logger,
             )
-            return handle_review_failure(review_result, **review_failure_context)
 
     except Exception as e:
         if isinstance(e, asyncio.TimeoutError):
@@ -836,32 +779,22 @@ async def review_research(
                     review_result.passes_quality_check
                     and review_result.confidence_score >= 0.7
                 ):
-                    emit_researcher_trace(
-                        researcher_id,
-                        role,
-                        "review_result",
-                        status="pass_fallback",
-                        confidence=review_result.confidence_score,
-                        review_count=review_count + 1,
-                    )
-                    return Command(
-                        goto="compress_research",
-                        update={
-                            "last_review_decision": "pass",
-                            "review_count": review_count + 1,
-                            "in_repair_mode": False,
-                        },
+                    return route_review_fallback_passed(
+                        researcher_id=researcher_id,
+                        role=role,
+                        confidence_score=review_result.confidence_score,
+                        review_count=review_count,
                     )
 
-                emit_researcher_trace(
-                    researcher_id,
-                    role,
-                    "review_result",
-                    status="fail_fallback",
-                    confidence=review_result.confidence_score,
-                    review_count=review_count + 1,
+                return route_review_fallback_failed(
+                    review_result=review_result,
+                    researcher_id=researcher_id,
+                    role=role,
+                    confidence_score=review_result.confidence_score,
+                    review_count=review_count,
+                    failure_context=review_failure_context,
+                    failure_handler=handle_review_failure,
                 )
-                return handle_review_failure(review_result, **review_failure_context)
             if isinstance(fallback_response, str) or hasattr(
                 fallback_response,
                 "content",
@@ -874,22 +807,11 @@ async def review_research(
             logger.exception(f"回退模式执行失败: {fallback_e}")
             logger.debug(f"回退模式异常类型: {type(fallback_e)}")
 
-        logger.info("审查失败，进入压缩阶段")
-        emit_researcher_trace(
-            researcher_id,
-            role,
-            "review_result",
-            status="error",
-            review_count=review_count + 1,
-        )
-        return Command(
-            goto="compress_research",
-            update={
-                "last_review_decision": "fail",
-                "review_feedback": "审查失败，进入压缩阶段",
-                "review_count": review_count + 1,
-                "in_repair_mode": False,
-            },
+        return route_review_error_compression(
+            researcher_id=researcher_id,
+            role=role,
+            review_count=review_count,
+            route_logger=logger,
         )
 
 
